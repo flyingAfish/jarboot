@@ -73,6 +73,10 @@
       <destName>plugins/server/demo-server-plugin.jar</destName>
     </file>
     <file>
+      <source>../plugins/kafka-monitor-plugin/target/kafka-monitor-plugin.jar</source>
+      <destName>plugins/server/kafka-monitor-plugin.jar</destName>
+    </file>
+    <file>
       <source>src/main/conf/cluster.conf</source>
       <destName>conf/cluster.conf</destName>
     </file>

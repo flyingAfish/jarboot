@@ -2,14 +2,14 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | v0.1（设计评审稿） |
-| 日期 | 2026-12-06 |
+| 文档版本 | v0.4（口径定稿） |
+| 日期 | 2026-12-07 |
 | 插件目录 | `plugins/kafka-monitor-plugin` |
 | 插件标识 | `kafka-monitor-plugin` |
 | 页面入口 | `/{JARBOOT_HOME}/fe/kafka-monitor-plugin/index.html` |
 | 接口前缀 | `/api/jarboot/plugin-kafka` |
 | 原型 | `docs/prototype/index.html`，截图见 `docs/prototype/shots/` |
-| 状态 | 原型已按 6 轮反馈调整，本文用于评审后进入编码 |
+| 状态 | 已并入真实快照 JSON、MySQL 8.0、消费者组下拉、Admin 快照边界；剩余待确认项见第 16.1 节 |
 
 ---
 
@@ -32,7 +32,7 @@ Kafka 业务程序以高可用方式部署在两台机器上，两台运行同�
 3. **节点视角**：同一套程序的两台机器分别上报，支持“全部节点 / 单节点”切换，能看出 rebalance 后的消费归属。
 4. **SFTP 为主**：跨机器采集默认走 SFTP，不要求共享存储；同时保留本机目录、共享挂载和 Jarboot 节点模式。
 5. **Kafka Admin 只读**：支持多集群切换，查看 Broker、Topic、分区副本、消费者组、成员分配、Topic 配置，以及分区消费进度和消费延迟趋势。
-6. **工程可落地**：配置可持久化、密码脱敏、采集可恢复、查询有索引、异常可观测，不引入独立中间件。
+6. **工程可落地**：配置可持久化、密码脱敏、采集可恢复、查询有索引、异常可观测；只依赖现有 MySQL，不引入 Redis/ES/消息队列。
 
 ### 1.3 非目标
 
@@ -58,6 +58,13 @@ Kafka 业务程序以高可用方式部署在两台机器上，两台运行同�
 | D10 | Topic/Group 明细用右侧抽屉，按需加载单个实体；组详情支持 Topic 筛选 |
 | D11 | “Lag 趋势”命名为“消费延迟趋势”，时间范围可选到秒，分区多时默认 Top N + “显示全部分区” |
 | D12 | 分区消费进度由后台按频率抓取入库，频率可在采集配置页修改 |
+| D13 | Admin 快照只含集群摘要 + Broker 分布 + counts；Topic/Group 列表按 Tab 分页，不把全量列表塞进快照 |
+| D14 | Topic 消费情况增加“消费者组”下拉；Lag 必须绑定组查询 |
+| D15 | 监控数据按真实快照 JSON 解析（`produceSuccess`/`consumeSuccess`/`produceFail` map）；业务不上报 partitions，页面不展示“负责分区” |
+| D16 | Lag 采集模式支持 `PRIMARY_PER_TOPIC` 与 `ALL_ACTIVE`；ALL_ACTIVE 不截断组数，但要做容量提示和二次确认 |
+| D17 | 已确认插件数据库只支持 MySQL 8.0，不使用宿主 Derby |
+| D18 | 计数语义已确认：`produceSuccess`、`consumeSuccess`、`produceFail` 三张 map 都是**当天累计值**，统一按 `CUMULATIVE` 做差入库 |
+| D19 | `ｆｆ.user.active.summary` 已确认是**脱敏占位**；解析器原样保留并告警，不转半角、不合并 |
 
 ---
 
@@ -75,20 +82,22 @@ Kafka 业务程序以高可用方式部署在两台机器上，两台运行同�
 | 页面 | jar 内 `page/index.html`，启动时解包到 `${JARBOOT_HOME}/fe/kafka-monitor-plugin/`，控制台 iframe 打开并带 `?theme=dark|light` |
 | 接口 | `/api/**` 默认要求 JWT Cookie；统一返回 `ResponseVo{code,msg,success,data}`；异常抛 `JarbootException` |
 | 审计 | 写操作加 `@EnableAuditLog("...")` |
-| 数据库 | 宿主已配置 Derby 数据源，默认 `jdbc:derby:${JARBOOT_HOME}/data/derby_data;create=true`，JPA `ddl-auto=update` |
+| 数据库 | 宿主默认 Derby 数据源；本插件**不使用宿主数据源**，单独连接 MySQL 8.0，默认库名 `jarboot_kafka_monitor`（可配），驱动与连接池由插件自管 |
 
 ### 2.2 技术栈约束
 
 - Java 17，Spring Boot 2.7（`javax.*`，不是 `jakarta.*`）。
+- 数据库固定 MySQL 8.0（`utf8mb4` + `utf8mb4_bin`），驱动 `mysql-connector-j 8.0.33`；不提供 Derby 模式。
 - 前端不引入 Vue/React 构建链，沿用原型的原生 HTML/CSS/JS，放进 `page/` 即可。
 - 主题必须复用控制台 `--jb-*` 变量，亮/暗两套都可读。
 - 插件依赖 `jarboot-api`、`jarboot-common`、Spring Web 全部 `provided`，不能把宿主类打进插件。
 
 ### 2.3 数据现状
 
-- 业务程序输出的统计文件为 JSON 文本，按行解析；文件名示例 `stats-2026-12-04.json`。
-- 两台机器各自产生文件，文件内可能带节点标识，也可能需要由采集目录配置绑定节点。
-- 统计粒度目前按分钟；是否带分区明细、消费 Lag、负责分区，需要在数据契约中明确（见第 4 节）。
+- 业务程序输出的是一份**全量快照 JSON**：`date` + `updateTime` + `updateTs` + `produceSuccess`/`consumeSuccess`/`produceFail` 三张 Topic map。
+- 样例中没有 `node` 字段，两台机器必须各自配置一个采集目录并绑定不同 `nodeId`；不能靠文件内容区分节点。
+- 样例中没有分区、消费者组、Lag 字段，业务程序也不上报 `partitions`；监控页只能做 Topic/节点级统计，分区归属以 Kafka Admin 的实时数据为准。
+- 计数语义已确认：样例中的 `2039` 是**当天累计值**；解析器仍保留 `DELTA` 模式用于旧文件/异常目录兼容，生产默认 `CUMULATIVE`。
 - Kafka 集群可能是 PLAINTEXT、SASL/SCRAM、SSL、SASL_SSL 的组合；版本以 2.6+ 为主，也存在 3.x。
 
 ### 2.4 关键约束清单
@@ -96,8 +105,8 @@ Kafka 业务程序以高可用方式部署在两台机器上，两台运行同�
 | 编号 | 约束 | 设计响应 |
 | --- | --- | --- |
 | C1 | 插件与 Server 同 JVM，不能长时间阻塞公共线程池 | 采集、Admin 快照使用插件自建的有界线程池，禁止在请求线程里做全量扫描 |
-| C2 | Derby 是嵌入式库，写入并发和容量有限 | 批量写入、短事务、按时间分区式索引、保留策略与降采样 |
-| C3 | 两台机器同组消费，分区归属会变化 | 数据按“上报节点”存储，节点视角不做回溯重算；分区归属由上报字段或 Admin 实时数据提供 |
+| C2 | 插件数据库固定 MySQL 8.0，需要独立连接与建表权限 | 插件自管 HikariCP + `JdbcTemplate`，不接管宿主的 Derby 数据源；MySQL 不可用时进入降级态，不拖垮 Server |
+| C3 | 两台机器同组消费，分区归属会变化，业务不上报分区 | 数据按“上报节点”存储，节点视角只做消费占比，不做分区归属推断；分区归属由 Admin 实时数据提供 |
 | C4 | 密码、私钥口令不能明文落盘或回显 | 使用 `AesUtils` 加密存储，接口只返回 `******` |
 | C5 | Admin 只读，不能误触 Kafka 变更 | 后端只调用读 API；Controller 的 Kafka 数据接口全部 GET；集群 CRUD 只改本地配置 |
 | C6 | 页面要能承载 128+ Topic、24+ 消费者组、数千分区 | API 分页 + 前端渐进加载/虚拟滚动，禁止“前 10 / 128”截断 |
@@ -112,7 +121,7 @@ Kafka 业务程序以高可用方式部署在两台机器上，两台运行同�
 ```text
 ┌──────────────────────┐        ┌──────────────────────┐
 │ Kafka App · node-1   │        │ Kafka App · node-2   │
-│ 每分钟写 stats.jsonl │        │ 每分钟写 stats.jsonl │
+│ 周期写 stats.json     │        │ 周期写 stats.json     │
 └──────────┬───────────┘        └──────────┬───────────┘
            │ SFTP（主）/ 本机 / 共享挂载     │
            └──────────────┬─────────────────┘
@@ -125,17 +134,18 @@ Kafka 业务程序以高可用方式部署在两台机器上，两台运行同�
              └────────────┬────────────┘
                           ▼
              ┌─────────────────────────┐
-             │ StatsParser             │  JSONL → SampleRecord
-             │ 字段别名 / 时间归一 / 校验 │
+             │ SnapshotParser          │  快照 → N 条 Topic 记录
+             │ 累计差/增量 / 时间归一    │
              └────────────┬────────────┘
                           ▼
              ┌─────────────────────────┐
-             │ IngestService           │  批量 upsert + 游标同事务
+             │ IngestService           │  批量 upsert + 状态 + 游标同事务
              └────────────┬────────────┘
                           ▼
              ┌─────────────────────────┐
-             │ Derby                   │
+             │ MySQL 8.0               │
              │  kafka_topic_minute     │
+             │  kafka_counter_state    │
              │  kafka_partition_lag    │
              │  kafka_file_cursor      │
              └────────────┬────────────┘
@@ -162,8 +172,8 @@ Admin 链路（独立）：
 | 插件入口 | 启动初始化、注册调度、关闭资源 | `KafkaMonitorPlugin` |
 | 配置 | 读写 `config.json`、加密/脱敏、校验 | `PluginConfigStore`、`ConfigCrypto` |
 | 采集源 | 枚举文件、读取增量、游标恢复 | `FileSource`、`LocalFileSource`、`SftpFileSource`、`MountFileSource` |
-| 解析 | JSONL 解析、字段别名、时间归一、坏行统计 | `StatsParser`、`SampleRecord` |
-| 入库 | 批量 upsert、事务、保留清理 | `IngestService`、`SampleRepository` |
+| 解析 | 快照识别、map 展开、累计差/增量、时间归一、坏对象统计 | `SnapshotParser`、`CounterNormalizer`、`TopicSample` |
+| 入库 | 批量 upsert、计数状态、事务、保留清理 | `IngestService`、`SampleRepository`、`CounterStateRepository` |
 | 查询 | 概览、Topic 明细、分钟明细、节点列表 | `StatsQueryService` |
 | Admin | 集群连接池、快照、Topic/组/消费查询 | `KafkaAdminService`、`AdminClientPool` |
 | Lag 采集 | 按频率抓取分区位点、Lag、速率 | `LagCollector`、`LagRepository` |
@@ -201,69 +211,108 @@ Admin 链路（独立）：
 
 ### 4.1 文件形态
 
-- 默认 **JSON Lines**：一行一个 JSON 对象，空行忽略，UTF-8。
-- 兼容两种文件组织：
-  - 每分钟一个文件：`stats-2026-12-04T14-31.json`；
-  - 按天追加：`stats-2026-12-04.jsonl`。
-- 单个文件建议不超过 64 MB；超过时按 128 MB 硬上限拒绝并记录错误。
-- 可选 gzip（`.jsonl.gz`），作为 P1 可选项、默认关闭；首版只走纯文本路径，解析器预留解压入口。
-- 可选 JSON 数组格式（整个文件是一个数组），由目录配置 `format=JSON_ARRAY` 开启；默认 `JSONL`。
+- 默认 **快照 JSON（`SNAPSHOT_JSON`）**：一个对象就是一次全量快照，内部按 Topic 分成三张 map，不是一行一个 Topic。
+- 兼容三种落盘方式：
+  - 单文件覆盖：`kafka-stats-2026-11-18.json`，每次更新覆盖同一个文件；
+  - 单文件追加：同结构对象一行一个，按 JSONL 追加；
+  - JSON 数组：整个文件是一个快照对象数组。
+- 目录配置 `format`：`AUTO`（默认，按对象特征识别）/ `SNAPSHOT_JSON` / `JSONL`。旧的“一行一个 Topic”JSONL 继续兼容。
+- 单个文件建议不超过 64 MB，128 MB 硬上限；单行/单对象上限 1 MB。
+- gzip 作为 P1 可选项，默认关闭；首版只走纯文本路径。
+- 文件名不参与业务计算，只用于排序和排错；时间以对象里的 `updateTs` 为准。
 
-### 4.2 记录格式 v1
+### 4.2 快照格式 v1
 
-规范格式（每行一个对象）：
-
-```json
-{"minute":"2026-12-04T14:31:00+08:00","node":"node-1","topic":"order-events","produced":1280,"consumed":1244,"failed":2,"lag":1832,"partitions":[0,1,2,3,4,5,6,7],"intervalSec":60}
-```
-
-最小格式（只有必需字段）：
+用户提供的真实样例（脱敏）：
 
 ```json
-{"minute":"2026-12-04T14:31:00+08:00","topic":"order-events","produced":1280,"consumed":1244}
+{
+  "date": "2026-11-18",
+  "updateTime": "2026-11-18 09:20:36",
+  "updateTs": 1794964836688,
+  "consumeSuccess": {
+    "yyy.user.active.summary": 2039,
+    "ｆｆ.user.active.summary": 2039
+  },
+  "produceSuccess": {
+    "yyy.user.active.summary": 2039,
+    "ｆｆ.user.active.summary": 2039
+  },
+  "produceFail": {}
+}
 ```
+
+一个对象展开为“Topic 数”条分钟记录；上例展开为 2 条。`produceFail` 与两张成功 map 完全同语义：都是当天累计；为空表示所有 Topic 的失败数为 0，不代表没有 Topic。
+
+样例中的 `2039` 已确认是**当天累计值**；`ｆｆ.user.active.summary` 已确认是**脱敏占位**，不是真实 Kafka Topic 名。
 
 ### 4.3 字段说明
 
 | 字段 | 必填 | 类型 | 说明 |
 | --- | --- | --- | --- |
-| `minute` / `ts` / `timestamp` | 是 | string / number | 统计分钟。ISO8601 带时区，或 epoch 毫秒。无时区时按 `Asia/Shanghai` 解释 |
-| `topic` | 是 | string | Topic 名称，最长 249 |
-| `node` / `nodeId` | 否 | string | 上报节点。缺省时取采集目录配置的 `nodeId` |
-| `produced` / `produceCount` / `produceSuccess` | 是 | number | 该分钟生产成功条数 |
-| `consumed` / `consumeCount` / `consumeSuccess` | 是 | number | 该分钟消费成功条数 |
-| `failed` / `failCount` | 否 | number | 该分钟失败条数，默认 0 |
-| `lag` / `consumerLag` | 否 | number | 业务程序自报的 consumer lag；仅透传，不参与监控页 KPI/速率，Admin Lag 独立计算 |
-| `partitions` | 否 | number[] | 该节点当前负责的分区号；用于“负责分区”KPI 和节点分布 |
-| `partitionCount` | 否 | number | 只上报数量、不上报分区号时的替代字段 |
-| `intervalSec` | 否 | number | 统计窗口秒数，默认 60；用于速率换算 |
+| `date` | 否 | string | 统计日期 `yyyy-MM-dd`，用于累计计数按天重置；缺失时用 `updateTs` 的本地日期 |
+| `updateTime` | 否 | string | 快照时间 `yyyy-MM-dd HH:mm:ss`，无时区，按 `Asia/Shanghai` 解释 |
+| `updateTs` | 是（优先） | number | 快照时间 epoch 毫秒；与 `updateTime` 冲突时以它为准，并记录一条不一致告警 |
+| `produceSuccess` | 是 | object<string, number> | Topic → 生产成功数；缺失或空对象表示本快照没有生产数据 |
+| `consumeSuccess` | 是 | object<string, number> | Topic → 消费成功数；缺失或空对象表示本快照没有消费数据 |
+| `produceFail` | 否 | object<string, number> | Topic → 当天累计生产失败数；与成功 map 同格式、同累计语义，空对象表示全部为 0 |
+| `node` / `nodeId` | 否 | string | 样例中没有；默认取采集目录配置的 `nodeId`，目录未配置则拒绝该文件 |
 
-字段别名在 `StatsParser` 中集中维护，不在业务代码里散落。新增别名必须补单测。
+Topic 键规则：
 
-### 4.4 语义与聚合
+- 原样保留，**不做全角转半角、不去空格、不转小写**；`ｆｆ.user.active.summary` 与 `yyy.user.active.summary` 是两个不同键。
+- 长度上限 249 字符；含控制字符、空字符串的键丢弃并计数。
+- 样例里的全角键已确认是**脱敏占位**；解析器仍原样保留并记录 `INVALID_TOPIC_KEY` 告警，**不做全角转半角、不合并**。生产数据必须替换为合法 ASCII Topic，否则监控页能看到、Admin 页永远匹配不到。
 
-- `minute` 归一化为该分钟起点（秒置 0），以 epoch 毫秒存储。
-- 同一 `(node, topic, minute)` 出现多条记录时，在**同一批次内求和**；跨批次重复按“后到覆盖”处理，依赖游标避免重复。
-- 概览“全部节点” = 各节点求和；单节点 = 只取该节点。
-- 集群消费合计不做分区级去重：rebalance 重叠窗口内，如果两个节点同时上报同一分区，合计可能短暂偏大。要彻底避免，需要业务程序按分区上报并由插件按 `(topic, partition, minute)` 去重；本期把该能力列为可选增强（见 16 节）。
+### 4.4 计数语义：当天累计（已确认）
+
+样例同时带 `date` 和 `updateTime`，计数已确认是**当天累计值**，不是“这一分钟新增”。因此目录配置增加：
+
+| `counterMode` | 语义 | 处理 |
+| --- | --- | --- |
+| `CUMULATIVE`（生产默认，三张 map 统一） | map 里的值是当天 00:00 起的累计值 | 与前一次快照做差，得到区间增量；首次快照只建基线，不写曲线 |
+| `DELTA` | map 里的值是上次快照以来的增量 | 直接按 `updateTs` 落到分钟 |
+
+`CUMULATIVE` 的规则：
+
+1. 以 `(nodeId, topic, date)` 为状态键，保存 `lastUpdateTs`、`lastProduced`、`lastConsumed`、`lastFailed`。
+2. 当前值 ≥ 上次值：`delta = current - last`；当前值 < 上次值：视为计数器重置，`delta = current`。
+3. `date` 变化：视为新一天，`delta = current`；但如果当前快照是当天第一份，仍建议只建基线，避免把 00:00 到 09:00 的累计值塞进 09:00 这一分钟。
+4. `updateTs ≤ lastUpdateTs`：重复或乱序快照，跳过并计数。
+5. 首次见到某个 `(nodeId, topic, date)`：只写状态，不写分钟行；从下一份快照开始产生增量。插件重启后状态仍在，不会重复计算。
+6. `counterMode=DELTA` 时不需要基线，直接把值当增量；适合业务程序已经按分钟/区间汇总的场景。
+7. `produceFail` 与两张成功 map 完全同逻辑：当天累计，按同样的 `(nodeId, topic, date)` 做差；缺失 Topic 视为累计 0，不做“稀疏区间值”特殊处理。
+8. 插件停机跨多个采集周期时，恢复后的第一份快照差值会集中落在恢复那一分钟，曲线会出现尖峰；要彻底避免，需要业务侧保留多份历史快照供补采，或接受“恢复分钟一次性补量”。
+
+> `2039` 已确认为当天累计，三张 map 统一走 `CUMULATIVE`；`DELTA` 仅作为旧文件/异常目录的兼容模式保留。
+
+### 4.5 展开、聚合与幂等
+
+- 一次快照展开为 N 条 `(node, topic, minute)` 记录；Topic 集合取 `produceSuccess`、`consumeSuccess`、`produceFail` 三张 map 的并集。
+- `minute = floor(updateTs 到 Asia/Shanghai 的分钟)`；`intervalSec` 对快照固定 60，对旧 JSONL 取记录里的值或默认 60。
+- 同一分钟收到多份快照：增量累加到该分钟行；同一份 `updateTs` 重复到达：由 `kafka_counter_state` 拦掉，不重复累加。
+- 概览“全部节点”= 各节点求和；单节点 = 只取该节点。
+- 业务程序不上报分区归属，监控页不做 `(topic, partition, minute)` 去重；HA rebalance 重叠窗口内，两台机器的合计可能短暂偏大，这是已知口径限制，Admin 的分区 Lag 不受影响。
 - 内部 Topic（`__consumer_offsets` 等）默认不进入监控页；Admin 可通过“显示内部 Topic”开关查看。
 
-### 4.5 兼容与解析策略
+### 4.6 兼容与解析策略
 
-1. 逐行读取，单行上限 1 MB；超长行跳过并计数。
-2. JSON 解析失败：记录 `sourceId`、文件名、行号、异常摘要（截断 200 字），继续下一行。
-3. 缺少必填字段：丢弃并计数；同一文件连续 50 行失败时，本轮停止解析该文件，保留游标，状态置“解析异常”。
-4. 未知字段忽略，便于业务程序先加字段后升级插件。
-5. 时间在未来 10 分钟以上：丢弃并告警，防止时钟错误污染曲线。
-6. 时间早于保留期：仍然入库，由清理任务处理；不静默丢弃。
+1. `AUTO` 识别：对象含 `produceSuccess`/`consumeSuccess` 任一 map → 快照；含 `topic` + `produced`/`consumed` → 旧 JSONL。
+2. 逐行或逐对象读取，单行/单对象上限 1 MB；超长跳过并计数。
+3. JSON 解析失败：记录 `sourceId`、文件名、行号、异常摘要（截断 200 字），继续下一条。
+4. 缺少 `updateTs` 且 `updateTime` 无法解析：丢弃并计数；同一文件连续 50 条失败时，本轮停止解析该文件，保留游标。
+5. `updateTs` 比当前时间超前 10 分钟以上：丢弃并告警。
+6. 单次快照 Topic 数超过 10,000：拒绝该对象并告警，防止异常文件打爆内存。
+7. 旧 JSONL 字段别名（`minute`/`ts`、`produced`/`produceCount`、`consumed`/`consumeCount`、`failed`/`failCount`）继续保留，新增别名必须补单测。
+8. 文件被原地覆盖或截断：游标归零重读，靠 `updateTs` 状态去重，不靠文件 offset 保证幂等。
 
-### 4.6 对业务程序的输出建议
+### 4.7 对业务程序的输出建议
 
-- 文件名带日期，避免无限追加；单文件按天或按小时滚动。
-- 每行只写一个 Topic 的分钟聚合，避免一行嵌套所有 Topic。
-- 两台机器都写 `node` 字段，或为每台机器单独配置一个采集目录并绑定 `nodeId`；两者同时存在时以记录内 `node` 为准。
-- 如果业务程序能拿到分区分配，请输出 `partitions`；否则“负责分区”只能显示 `—`。
-- 写入采用“临时文件 + rename”，避免插件读到半行。
+- 保留 `date`、`updateTime`、`updateTs`；三者不一致时插件以 `updateTs` 为准，但业务侧最好保持一致。
+- 每份快照写全当前所有 Topic 的累计值；缺失 Topic 视为 0，不要只写有变化的 Topic，否则差值会漏。
+- 写入采用“临时文件 + rename”，避免插件读到半个 JSON。
+- 两台机器各自输出文件，并为每台机器单独配置一个采集目录、绑定不同 `nodeId`；样例没有 `node` 字段，不能靠文件内容区分机器。
+- 不需要输出 `partitions`；监控页不再展示“负责分区”，节点视角只展示消费占比和消费条数。
 
 ---
 
@@ -293,7 +342,7 @@ Admin 链路（独立）：
 | `privateKeyPath` | 私钥路径（服务器本地路径） |
 | `privateKeyPassphrase` | 私钥口令，AES 加密存储 |
 | `remoteDir` | 远程目录，绝对路径 |
-| `glob` | 默认 `*.jsonl`，支持 `*.json`、`*.json.gz` |
+| `glob` | 默认 `*.json`，支持 `*.jsonl`、`*.json.gz` |
 | `recursive` | 是否递归，默认 false，最大深度 3 |
 | `hostKeyCheck` | `STRICT`（默认）/ `ACCEPT_NEW` / `OFF` |
 | `knownHostsPath` | 严格模式下的 known_hosts 文件 |
@@ -325,9 +374,10 @@ Admin 链路（独立）：
   "privateKeyPath": "/home/jarboot/.ssh/id_ed25519",
   "privateKeyPassphrase": "",
   "remoteDir": "/opt/kafka/stats",
-  "glob": "*.jsonl",
+  "glob": "*.json",
   "recursive": false,
-  "format": "JSONL",
+  "format": "AUTO",
+  "counterMode": "CUMULATIVE",
   "charset": "UTF-8",
   "scanIntervalSec": 5,
   "hostKeyCheck": "STRICT",
@@ -338,7 +388,8 @@ Admin 链路（独立）：
 
 约束：
 
-- `name` 唯一；`nodeId` 在同一监控域内唯一（建议用主机名/实例名；允许一个节点多个目录，但页面上会合并）。
+- `name` 唯一；`nodeId` 在同一监控域内唯一且必填（样例没有 node 字段，只能靠目录绑定；建议用主机名/实例名）。
+- `format=AUTO` 自动识别快照/旧 JSONL；`counterMode=CUMULATIVE` 对 `produceSuccess`、`consumeSuccess`、`produceFail` 三张 map 统一按当天累计做差，`DELTA` 按区间增量直接入库。
 - `authType=PASSWORD` 使用 `password`；`authType=PRIVATE_KEY` 使用 `privateKeyPath`，可选 `privateKeyPassphrase`；两类口令都 AES 加密保存。
 - `scanIntervalSec` 3–300，默认继承全局 5 秒；单目录可覆盖。
 - 保存前必须通过“测试连接”：能登录、能列目录、能读取最新文件前 3 行并解析出至少 1 条合法记录。
@@ -346,11 +397,11 @@ Admin 链路（独立）：
 
 ### 5.4 扫描与游标
 
-游标表按 `(sourceId, filePath)` 记录：
+游标表按 `(sourceId, pathHash)` 记录，`pathHash = SHA-256(filePath)`：
 
-- `byteOffset`：已成功入库的字节位置；
+- `byteOffset`：JSONL 已成功入库的字节位置；快照 JSON 成功解析后置为 `fileSize`；
 - `fileSize` / `fileMtime`：用于检测截断和轮转；
-- `fingerprint`：文件前 4 KB 的 SHA-256，用于识别“同名文件被替换”；
+- `fingerprint`：文件前 4 KB 的 SHA-256，用于识别“同名文件被覆盖”；
 - `status`：`ACTIVE` / `DONE` / `ERROR`；
 - `lastError`、`updatedAt`。
 
@@ -360,34 +411,40 @@ Admin 链路（独立）：
 for source in enabledSources:
     files = list(source).filter(glob).sortBy(mtime, path)
     for file in files:
-        cursor = loadCursor(source.id, file.path)
+        cursor = loadCursor(source.id, hash(file.path))
         if file.size < cursor.offset or fingerprintChanged(file, cursor):
-            cursor.offset = 0            // 截断或替换，从头读
-        if file.size == cursor.offset:
+            cursor.offset = 0            // 截断或覆盖，从头读
+        if file.size == cursor.offset and not fingerprintChanged(file, cursor):
             continue
-        batch = []
-        stream = openFrom(source, file.path, cursor.offset)
-        for line in stream:
-            record = parse(line)
-            if valid: batch.add(record)
-            if batch.size >= 500: flush(batch)
-        flush(batch)                     // 入库 + 更新游标，同一事务
+        if source.format == SNAPSHOT_JSON:
+            objects = parseWholeFile(file)    // 一个对象或对象数组
+            for obj in objects: ingest(obj)
+            cursor.offset = file.size
+        else:
+            batch = []
+            for line in readLinesFrom(file, cursor.offset):
+                obj = parse(line)
+                if valid: batch.add(obj)
+                if batch.size >= 500: flush(batch)
+            flush(batch)
 ```
 
 细节：
 
-- 读取时只消费完整行；文件末尾没有换行的半行不推进游标，等下次补齐。
-- 入库事务包含 `batch upsert` 和 `cursor update`；任一失败整体回滚，游标不前进。
+- 快照文件可能被**原地覆盖**：大小不变但内容变了，必须靠 `fingerprint` 发现；发现后从头解析，靠 `updateTs` 状态去重，不靠 offset 保证幂等。
+- 快照文件也可能是“一行一个对象”的追加文件：按 JSONL 逻辑增量读，只消费完整行。
+- 入库事务包含 `batch upsert + counter_state update + cursor update`；任一失败整体回滚，游标不前进。
 - 文件读取完成后 `status=DONE`；后续文件继续追加时，`size > offset` 会重新变为 `ACTIVE`。
-- 同一文件不会被两个线程同时读取：`sourceId + filePath` 在扫描线程内串行。
+- 同一文件不会被两个线程同时读取：`sourceId + pathHash` 在扫描线程内串行。
 - 文件删除后游标保留 7 天，便于文件短暂不可见后恢复。
 
 ### 5.5 幂等与事务
 
-- 主键 `(node_id, topic, stat_minute)`，入库使用 `MERGE`/`UPDATE+INSERT`，重复执行结果一致。
-- 同一批次内先按主键聚合求和，再写库，减少 SQL 次数。
-- 失败重试不重复累加：覆盖写而不是追加写。
-- 游标和业务数据同库同事务，避免“数据入了、游标没动”导致重复，或“游标动了、数据没入”导致丢失。
+- `kafka_topic_minute` 主键 `(node_id, topic, stat_minute)`；快照增量用 `INSERT ... ON DUPLICATE KEY UPDATE produced = produced + VALUES(produced), ...`，同一分钟多份快照累加。
+- `kafka_counter_state` 主键 `(node_id, topic, stat_date)`；读状态、算差值、写分钟行、更新状态必须在同一事务里，防止并发/重试重复累加。
+- 同一 `updateTs` 的快照只处理一次：`updateTs <= last_update_ts` 直接跳过；这是比文件 offset 更可靠的幂等键。
+- 旧 JSONL 逐 Topic 记录按主键覆盖写（`produced=VALUES(produced)`），不累加；同一批次内如有多行同键，先聚合再写。
+- 游标、计数状态、业务数据同库同事务，避免“数据入了、状态没动”导致重复，或“状态动了、数据没入”导致丢失。
 
 ### 5.6 失败与退避
 
@@ -397,7 +454,7 @@ for source in enabledSources:
 | 认证失败 | 不重试，置 `AUTH_FAILED` | 红色状态，提示检查账号/私钥 |
 | 文件被截断 | offset 归零，记录 warn | 目录详情显示“检测到轮转” |
 | 坏行 | 跳过并计数 | 状态卡展示“解析失败 N 行” |
-| Derby 写入失败 | 回滚，游标不前进，30 秒后重试 | 采集状态“入库异常” |
+| MySQL 写入失败 | 回滚，游标不前进，30 秒后重试；连接池断开时重建 | 采集状态“入库异常” |
 | 磁盘空间不足 | 停止采集，保留游标 | 红色横幅，禁止继续写入 |
 | 时间未来 | 丢弃该行并告警 | 解析失败计数 +1 |
 
@@ -407,6 +464,7 @@ for source in enabledSources:
 | --- | --- | --- | --- |
 | 文件扫描间隔 | 5 秒 | 3/5/15/30/60 秒 | 发现新文件、追加内容 |
 | 分区 Lag 抓取频率 | 1 分钟 | 30 秒 / 1 分钟 / 2 分钟 / 5 分钟 | 写入 `kafka_partition_lag` |
+| Lag 采集模式 | 每 Topic 主组 | `PRIMARY_PER_TOPIC` / `ALL_ACTIVE` | 决定抓取哪些消费者组；ALL_ACTIVE 组数不截断 |
 | 文件明细保留 | 30 天 | 7/30/90 天 | `kafka_topic_minute` |
 | Lag 明细保留 | 7 天 | 3/7/14 天 | `kafka_partition_lag` |
 | Lag 小时聚合保留 | 30 天 | 30/90/180 天 | `kafka_partition_lag_hour` |
@@ -420,117 +478,168 @@ for source in enabledSources:
 ### 6.1 配置存储
 
 - 路径：`${JARBOOT_HOME}/conf/kafka-monitor/config.json`。
-- 内容：全局采集参数、监控目录、Kafka 集群、Lag 采集组策略。
+- 内容：MySQL 连接、全局采集参数、监控目录、Kafka 集群、Lag 采集组策略。
 - 写入：临时文件 + `ATOMIC_MOVE`，保留 `config.json.bak`；POSIX 下权限 600。
 - 密码字段以 `AES:` 前缀保存 `AesUtils.encrypt` 结果；接口返回 `******`。
-- 不使用 JPA 存配置，避免频繁改表；顶层 `schemaVersion` 从 1 开始，旧文件缺省按 1 处理，读取后按版本迁移再写回。
+
+MySQL 配置块：
+
+```json
+{
+  "database": {
+    "host": "127.0.0.1",
+    "port": 3306,
+    "name": "jarboot_kafka_monitor",
+    "username": "kafka_monitor",
+    "password": "AES:...",
+    "params": "useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
+  }
+}
+```
+
+- 库必须由 DBA 预先创建：`CREATE DATABASE jarboot_kafka_monitor DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;`
+- 插件只建表/索引，不建库；连接串由上述字段拼装，禁止把明文密码写进 URL 日志。
+- 连接池：HikariCP（宿主 Spring Boot JDBC/JPA 已带，插件以 `provided` 依赖使用），`maximumPoolSize=8`、`minimumIdle=1`、`connectionTimeout=10000`、`idleTimeout=600000`、`maxLifetime=1800000`。
+- 插件自建 `kafkaMonitorDataSource` / `kafkaMonitorJdbcTemplate`，**不加 `@Primary`**，不覆盖宿主的 Derby 数据源。
+- 启动时连不上 MySQL：插件进入 `DB_DOWN` 降级态，页面显示连接错误和重试按钮；后台每 30 秒重试，不阻断 Jarboot 启动。
+- 顶层 `schemaVersion` 从 1 开始，旧文件缺省按 1 处理，读取后按版本迁移再写回；未知字段保留。
 
 > 注意：`AesUtils` 的密钥与当前机器绑定。把 `config.json` 拷到另一台机器后，密码需要重新输入；备份/迁移文档必须写明。
 
 ### 6.2 数据库表
 
-所有时间字段用 `BIGINT` 存 epoch 毫秒（UTC），避免 Derby `TIMESTAMP` 的时区歧义。表名统一 `kafka_` 前缀。
+MySQL 8.0 / InnoDB，统一 `utf8mb4` + `utf8mb4_bin`。Topic、Group、节点 ID 都区分大小写，不能用 `utf8mb4_general_ci`，否则 `Foo` 和 `foo` 会在主键里冲突。所有时间字段用 `BIGINT` 存 epoch 毫秒，避免 `DATETIME` 时区歧义；只有累计状态的 `stat_date` 用 `CHAR(10)` 存 `yyyy-MM-dd`。
 
 #### 6.2.1 `kafka_topic_minute`
 
 ```sql
-CREATE TABLE kafka_topic_minute (
+CREATE TABLE IF NOT EXISTS kafka_topic_minute (
     node_id       VARCHAR(64)  NOT NULL,
     topic         VARCHAR(249) NOT NULL,
     stat_minute   BIGINT       NOT NULL,
-    produced      BIGINT       NOT NULL,
-    consumed      BIGINT       NOT NULL,
-    failed        BIGINT       NOT NULL,
-    lag           BIGINT,
-    partitions    VARCHAR(8192),
-    interval_sec  INT          NOT NULL,
+    produced      BIGINT       NOT NULL DEFAULT 0,
+    consumed      BIGINT       NOT NULL DEFAULT 0,
+    failed        BIGINT       NOT NULL DEFAULT 0,
+    interval_sec  INT          NOT NULL DEFAULT 60,
     updated_at    BIGINT       NOT NULL,
-    PRIMARY KEY (node_id, topic, stat_minute)
-);
-CREATE INDEX idx_ktm_minute ON kafka_topic_minute (stat_minute);
-CREATE INDEX idx_ktm_topic_minute ON kafka_topic_minute (topic, stat_minute);
+    PRIMARY KEY (node_id, topic, stat_minute),
+    KEY idx_ktm_minute (stat_minute),
+    KEY idx_ktm_topic_minute (topic, stat_minute),
+    KEY idx_ktm_node_minute (node_id, stat_minute)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
 
-`partitions` 存升序、逗号分隔的分区号（如 `0,1,2,3`）；只上报 `partitionCount` 时该列为空，页面只显示数量，不推断具体分区号。
+不再有 `lag`、`partitions` 列：业务程序不上报分区和 consumer lag，监控页的“消费延迟”由 `produced - consumed` 计算，Admin Lag 单独存 `kafka_partition_lag`。
 
-#### 6.2.2 `kafka_file_cursor`
+#### 6.2.2 `kafka_counter_state`
 
 ```sql
-CREATE TABLE kafka_file_cursor (
+CREATE TABLE IF NOT EXISTS kafka_counter_state (
+    node_id         VARCHAR(64)  NOT NULL,
+    topic           VARCHAR(249) NOT NULL,
+    stat_date       CHAR(10)     NOT NULL,
+    last_update_ts  BIGINT       NOT NULL,
+    last_produced   BIGINT       NOT NULL DEFAULT 0,
+    last_consumed   BIGINT       NOT NULL DEFAULT 0,
+    last_failed     BIGINT       NOT NULL DEFAULT 0,
+    updated_at      BIGINT       NOT NULL,
+    PRIMARY KEY (node_id, topic, stat_date),
+    KEY idx_kcs_date (stat_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+```
+
+`CUMULATIVE` 模式的基线/去重表。首次快照只写这里，不写分钟表；后续快照用当前值减 `last_*` 得到增量。清理时删除 7 天前的 `stat_date`。
+
+#### 6.2.3 `kafka_file_cursor`
+
+```sql
+CREATE TABLE IF NOT EXISTS kafka_file_cursor (
     source_id    VARCHAR(64)   NOT NULL,
+    path_hash    CHAR(64)      NOT NULL,
     file_path    VARCHAR(1024) NOT NULL,
-    byte_offset  BIGINT        NOT NULL,
-    file_size    BIGINT        NOT NULL,
-    file_mtime   BIGINT        NOT NULL,
+    byte_offset  BIGINT        NOT NULL DEFAULT 0,
+    file_size    BIGINT        NOT NULL DEFAULT 0,
+    file_mtime   BIGINT        NOT NULL DEFAULT 0,
     fingerprint  VARCHAR(64),
     status       VARCHAR(16)   NOT NULL,
     last_error   VARCHAR(512),
     updated_at   BIGINT        NOT NULL,
-    PRIMARY KEY (source_id, file_path)
-);
+    PRIMARY KEY (source_id, path_hash),
+    KEY idx_kfc_path (source_id, file_path(255))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
 
-#### 6.2.3 `kafka_partition_lag`
+`file_path` 可能是 1024 字符，utf8mb4 下直接做联合主键会超过 MySQL 3072 字节索引上限；因此用 `path_hash = SHA-256(filePath)` 做唯一键，`file_path` 只做前缀索引用于排查。
+
+#### 6.2.4 `kafka_partition_lag`
 
 ```sql
-CREATE TABLE kafka_partition_lag (
-    cluster_id      VARCHAR(64)  NOT NULL,
-    group_id        VARCHAR(255) NOT NULL,
-    topic           VARCHAR(249) NOT NULL,
-    partition_no    INT          NOT NULL,
-    collect_time    BIGINT       NOT NULL,
-    log_end_offset  BIGINT       NOT NULL,
+CREATE TABLE IF NOT EXISTS kafka_partition_lag (
+    cluster_id       VARCHAR(64)  NOT NULL,
+    group_id         VARCHAR(255) NOT NULL,
+    topic            VARCHAR(249) NOT NULL,
+    partition_no     INT          NOT NULL,
+    collect_time     BIGINT       NOT NULL,
+    log_end_offset   BIGINT       NOT NULL,
     committed_offset BIGINT,
-    lag             BIGINT       NOT NULL,
-    collected_at    BIGINT       NOT NULL,
-    PRIMARY KEY (cluster_id, group_id, topic, partition_no, collect_time)
-);
-CREATE INDEX idx_kpl_topic_time ON kafka_partition_lag (cluster_id, topic, collect_time);
-CREATE INDEX idx_kpl_group_time ON kafka_partition_lag (cluster_id, group_id, collect_time);
-CREATE INDEX idx_kpl_time ON kafka_partition_lag (collect_time);
+    lag              BIGINT       NOT NULL,
+    collected_at     BIGINT       NOT NULL,
+    PRIMARY KEY (cluster_id, group_id, topic, partition_no, collect_time),
+    KEY idx_kpl_topic_time (cluster_id, topic, collect_time),
+    KEY idx_kpl_group_time (cluster_id, group_id, collect_time),
+    KEY idx_kpl_time (collect_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
 
-#### 6.2.4 `kafka_partition_lag_hour`
+`committed_offset` 允许 NULL：没有提交位点时 `lag = log_end_offset`，页面标记“无提交位点”。
+
+#### 6.2.5 `kafka_partition_lag_hour`
 
 ```sql
-CREATE TABLE kafka_partition_lag_hour (
-    cluster_id      VARCHAR(64)  NOT NULL,
-    group_id        VARCHAR(255) NOT NULL,
-    topic           VARCHAR(249) NOT NULL,
-    partition_no    INT          NOT NULL,
-    hour_time       BIGINT       NOT NULL,
-    avg_lag         BIGINT       NOT NULL,
-    max_lag         BIGINT       NOT NULL,
-    sample_count    INT          NOT NULL,
-    PRIMARY KEY (cluster_id, group_id, topic, partition_no, hour_time)
-);
+CREATE TABLE IF NOT EXISTS kafka_partition_lag_hour (
+    cluster_id   VARCHAR(64)  NOT NULL,
+    group_id     VARCHAR(255) NOT NULL,
+    topic        VARCHAR(249) NOT NULL,
+    partition_no INT          NOT NULL,
+    hour_time    BIGINT       NOT NULL,
+    avg_lag      BIGINT       NOT NULL,
+    max_lag      BIGINT       NOT NULL,
+    sample_count INT          NOT NULL,
+    PRIMARY KEY (cluster_id, group_id, topic, partition_no, hour_time),
+    KEY idx_kplh_time (hour_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
 
-#### 6.2.5 `kafka_collect_run`
+#### 6.2.6 `kafka_collect_run`
 
 ```sql
-CREATE TABLE kafka_collect_run (
-    run_id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS kafka_collect_run (
+    run_id       BIGINT       NOT NULL AUTO_INCREMENT,
     source_id    VARCHAR(64),
-    started_at   BIGINT NOT NULL,
+    started_at   BIGINT       NOT NULL,
     finished_at  BIGINT,
     files        INT,
     lines        BIGINT,
     inserted     BIGINT,
     failed       BIGINT,
-    error        VARCHAR(512)
-);
+    error        VARCHAR(512),
+    PRIMARY KEY (run_id),
+    KEY idx_kcr_started (started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 ```
 
-#### 6.2.6 `kafka_schema_version`
+#### 6.2.7 `kafka_schema_version`
 
 ```sql
-CREATE TABLE kafka_schema_version (
-    version INT NOT NULL
-);
+CREATE TABLE IF NOT EXISTS kafka_schema_version (
+    version INT NOT NULL,
+    PRIMARY KEY (version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+INSERT IGNORE INTO kafka_schema_version (version) VALUES (1);
 ```
 
-启动时读取版本，按 `1,2,3...` 顺序执行迁移；Derby 不支持 `ADD COLUMN IF NOT EXISTS`，迁移脚本先查 `DatabaseMetaData`。
+启动时 `SELECT MAX(version)`，按 `1,2,3...` 顺序执行迁移；MySQL DDL 是隐式提交，不能把多条 DDL 包在一个事务里，必须“执行一条、记一条版本”。新增列前查 `information_schema.columns`，因为 MySQL 8.0 不支持 `ADD COLUMN IF NOT EXISTS`。
 
 ### 6.3 容量估算
 
@@ -539,8 +648,10 @@ CREATE TABLE kafka_schema_version (
 | 表 | 行数公式 | 估算 |
 | --- | --- | --- |
 | `kafka_topic_minute` | Topic 数 × 节点数 × 1440 | 128 × 2 × 1440 ≈ 36.9 万行/天；30 天约 1,107 万行，约 1.7 GB |
+| `kafka_counter_state` | Topic 数 × 节点数 × 1 | 256 行/天，可忽略 |
 | `kafka_partition_lag`（单组） | 分区数 × 1440 | 1,536 × 1440 ≈ 221 万行/天；7 天约 1,550 万行，约 1.6 GB |
-| `kafka_partition_lag`（8 组） | × 8 | 约 1,770 万行/天；7 天约 1.24 亿行，不建议 |
+| `kafka_partition_lag`（8 组） | × 8 | 约 1,770 万行/天；7 天约 1.24 亿行，约 13 GB |
+| `kafka_partition_lag`（24 组，ALL_ACTIVE 极端值） | × 24 | 约 5,300 万行/天；7 天约 3.7 亿行，约 38 GB，不建议按 1 分钟采集 |
 | `kafka_partition_lag_hour` | 分区数 × 24 | 约 3.7 万行/天；30 天约 111 万行，约 120 MB |
 | `kafka_file_cursor` | 文件数 | 每目录数千行，可忽略 |
 
@@ -548,17 +659,18 @@ CREATE TABLE kafka_schema_version (
 
 - 默认 **一个 Topic 只采集一个主消费者组**，把 Lag 行数控制在“分区数 × 1440”。
 - 抓取频率改成 30 秒时行数约 ×2，改成 2 分钟时约 ÷2；容量评估按实际频率折算，不能只看默认值。
-- 如果开启“全部活跃组”，必须在页面提示容量风险，并把默认频率降为 5 分钟；超过 8 个组时拒绝开启，除非管理员二次确认。
-- Derby 单库建议总数据量控制在 10 GB 内；超过时优先缩短 Lag 保留天数，而不是删监控明细。
+- `ALL_ACTIVE` 允许开启，但开启前必须先算“组数 × 分区数 × 每日采样次数”：超过 8 个活跃组时，页面默认把频率降到 5 分钟并要求管理员确认；不静默截断组数，也不偷偷降频。
+- MySQL 单库建议总数据量控制在 50 GB 内；接近上限时优先缩短 Lag 保留天数或改 5 分钟采集，不删 Topic 分钟明细。
 
 ### 6.4 保留与归档
 
 - 每天 03:10 执行清理：
   - `kafka_topic_minute` 删除早于 `topicRetentionDays` 的数据；
   - `kafka_partition_lag` 删除早于 `lagRetentionDays` 的数据；
+  - `kafka_counter_state` 删除 `stat_date` 早于 7 天的行；
   - `kafka_collect_run` 保留 30 天。
 - 每小时第 5 分钟把上一小时的 Lag 聚合写入 `kafka_partition_lag_hour`；小时表只做长期趋势，明细仍按 7 天保留，不提前删除。
-- 清理按主键分页：先 `SELECT` 过期主键 `FETCH FIRST 5000 ROWS ONLY`，再按主键列表 `DELETE`，循环直到查不到数据；避免一条长事务锁表。
+- 清理用 MySQL 分批：`DELETE FROM t WHERE 条件 LIMIT 5000`，循环到影响行数为 0；每批独立提交，避免长事务锁表。
 - 清理失败不阻塞采集，记录状态，下次重试。
 
 ### 6.5 升级与迁移
@@ -604,7 +716,7 @@ Topic 明细 4 张卡：
 1. 该 Topic 生产成功（窗口）。
 2. 该 Topic 消费成功（窗口）。
 3. 当前生产速率。
-4. 全部节点：窗口消费差额 + 失败数 + 分区数；单节点：负责分区数（`partitions` 长度或 `partitionCount`）+ 消费占比 + 消费条数。没有分区字段时显示 `—`，并提示“采集端未上报分区”。
+4. 全部节点：窗口消费差额 + 失败数；单节点：消费占比 + 消费条数。业务不上报分区，不显示“负责分区”。
 
 ### 7.4 速率
 
@@ -636,7 +748,7 @@ Topic 明细 4 张卡：
 
 **Topic 消费情况必须绑定消费者组。** 同一个 Topic 可能被多个组消费，Lag 不同。设计上：
 
-- 页面在 Topic 下拉旁增加“消费者组”下拉（待确认项，见 16.1-3）；
+- 页面在 Topic 下拉旁增加“消费者组”下拉（已确认）；
 - 默认选“该 Topic 的主组”（见 8.6）；
 - 切换组时，趋势和分区进度都按新组查询；
 - 若该组没有历史采集，显示“未纳入 Lag 采集”，提供“加入采集”入口（管理员）。
@@ -772,11 +884,13 @@ Topic 明细 4 张卡：
 2. 否则选“分配分区数最多”的组；
 3. 再相同则按组名排序；
 4. 允许管理员在消费页切换组；切换后若该组未纳入采集，提示并支持加入。
+5. 组下拉列出该 Topic 的**全部订阅组**，不按 4/18 截断；组很多时提供搜索。
 
 **Lag 采集范围**：
 
 - 默认 `PRIMARY_PER_TOPIC`：每个 Topic 只采集一个主组，控制行数。
-- 可选 `ALL_ACTIVE`：采集所有 `Stable`/`PreparingRebalance` 且有分配分区的组，最多 8 个；超过时拒绝并提示。
+- 可选 `ALL_ACTIVE`：采集所有 `Stable`/`PreparingRebalance` 且有分配分区的组，不按 8 个组截断；开启前按“组数 × 分区数 × 每日采样次数”估算行数并提示容量。
+- 活跃组超过 8 个时，页面默认把抓取频率建议为 5 分钟并要求管理员二次确认；允许管理员坚持 1 分钟，但不静默截断组数。
 - 采集组列表写入集群配置；修改后下一次采集生效。
 
 **组详情筛选**：
@@ -819,7 +933,7 @@ Admin 只读也需要最小权限。部署前确认账号具备：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/status` | 采集状态：线程、目录数、最新入库、队列、错误计数 |
+| GET | `/status` | 采集状态：线程、目录数、MySQL 连接、最新入库、队列、错误计数 |
 | GET | `/nodes?from=&to=` | 节点列表：nodeId、地址、最新上报、Topic 数、消费占比 |
 | GET | `/stats/overview?from=&to=&node=` | 概览 KPI、速率序列、Topic 汇总 |
 | GET | `/stats/topics?from=&to=&node=&keyword=&page=&pageSize=&sort=` | Topic 列表分页 |
@@ -850,7 +964,7 @@ Admin 只读也需要最小权限。部署前确认账号具备：
   ],
   "topics": [
     {"topic": "order-events", "produced": 477000, "consumed": 475000, "failed": 5,
-     "produceRate": 132.5, "consumeRate": 131.9, "partitions": 48, "nodes": ["node-1", "node-2"]}
+     "produceRate": 132.5, "consumeRate": 131.9, "nodes": ["node-1", "node-2"]}
   ]
 }
 ```
@@ -860,7 +974,11 @@ Admin 只读也需要最小权限。部署前确认账号具备：
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/config` | 全局配置（密码脱敏） |
-| PUT | `/config` | 修改扫描间隔、Lag 频率、保留天数（管理员） |
+| PUT | `/config` | 修改扫描间隔、Lag 频率/模式、保留天数（管理员） |
+| GET | `/config/database` | MySQL 连接信息（密码脱敏） |
+| PUT | `/config/database` | 修改 MySQL 连接（管理员，密码留空不改） |
+| POST | `/config/database/test` | 测试 MySQL 连接与建表权限，不保存 |
+| POST | `/config/database/reinit` | 重新执行建表/迁移（管理员，幂等） |
 | GET | `/directories` | 目录列表 + 运行状态 |
 | POST | `/directories` | 新增目录（管理员） |
 | PUT | `/directories/{id}` | 编辑目录（管理员） |
@@ -876,9 +994,16 @@ Admin 只读也需要最小权限。部署前确认账号具备：
   "connected": true,
   "elapsedMs": 412,
   "files": 1284,
-  "latestFile": "stats-2026-12-04.jsonl",
+  "latestFile": "kafka-stats-2026-11-18.json",
   "latestModifiedAt": 1764899514000,
-  "sample": {"topic": "order-events", "minute": "2026-12-04T14:31:00+08:00", "produced": 1280, "consumed": 1244},
+  "sample": {
+    "updateTs": 1794964836688,
+    "updateTime": "2026-11-18 09:20:36",
+    "topics": 2,
+    "firstTopic": "yyy.user.active.summary",
+    "produced": 2039,
+    "consumed": 2039
+  },
   "parseErrors": 0,
   "message": "连接成功"
 }
@@ -967,7 +1092,7 @@ Admin 只读也需要最小权限。部署前确认账号具备：
 | 401 | 未登录 | 交给控制台 |
 | 403 | 非管理员/无权限 | 隐藏写按钮，提示 |
 | 404 | 资源不存在 | 空态/返回列表 |
-| 409 | 名称冲突、最后一个集群不可删 | 表单提示 |
+| 409 | 名称冲突、资源被占用 | 表单提示 |
 | 500 | 内部错误 | 通用错误 + traceId |
 | 5101 | Kafka 连接失败 | 集群错误页，保留旧快照 |
 | 5102 | Kafka 认证失败 | 提示检查 SASL/SSL |
@@ -975,13 +1100,16 @@ Admin 只读也需要最小权限。部署前确认账号具备：
 | 5104 | SFTP 连接失败 | 目录卡片红色状态 |
 | 5105 | 文件解析失败 | 展示坏行样例 |
 | 5106 | 数据库写入失败 | 采集状态异常，停止推进游标 |
+| 5107 | MySQL 连接失败 | 配置页错误 + 重试；采集降级 |
+| 5108 | MySQL 建表/迁移失败 | 展示缺失权限/版本，不开始采集 |
+| 5109 | MySQL 权限不足 | 列出需要的库/表权限 |
 
 ### 9.6 分页与全量展示的配合
 
 - API 始终分页，避免一次返回上万行。
 - 前端 Topic/Group 列表使用“自动翻页直到 total”策略：`pageSize=200`，串行请求，渲染虚拟列表；计数显示 `total / total`，不出现 `10 / 128`。
 - 如果 `total > 5000`，显示“已加载 5000 / N，继续加载”按钮，避免浏览器内存爆掉；这是极端保护，不是默认截断。
-- 抽屉中的分区表同样分页/虚拟滚动，不固定“前 8 个分区”；原型里的“前 8”只是示意，落地改为完整分页。
+- 抽屉一次只 `describeTopics` 单个 Topic；分区表完整渲染，容器内滚动，不固定“前 8 个分区”。
 
 ---
 
@@ -993,7 +1121,7 @@ Admin 只读也需要最小权限。部署前确认账号具备：
 
 1. **概览**：全集群/全节点分钟监控。
 2. **Kafka Admin**：多集群只读元数据。
-3. **采集配置**：目录、频率、存储、跨机器方式。
+3. **采集配置**：目录、MySQL、频率、跨机器方式。
 
 Admin 二级 Tab：
 
@@ -1033,12 +1161,12 @@ Admin 二级 Tab：
 
 结构与概览一致，差异：
 
-- 面包屑“概览 / Topic 名称”；标题带分区数、状态。
+- 面包屑“概览 / Topic 名称”；标题只显示 Topic 名称，不伪造分区数。
 - 工具栏时间范围与概览共享；节点下拉只列该 Topic 有数据的节点。
-- 节点消费分布条：每个节点显示负责分区数/总分区数；点击切节点，“全部”回到汇总。
-- KPI 第四卡：全部节点显示窗口消费差额 + 失败；单节点显示负责分区 + 消费占比。
+- 节点消费分布条：每个节点显示消费占比（按 `consumed` 计算）；点击切节点，“全部”回到汇总。
+- KPI 第四卡：全部节点显示窗口消费差额 + 失败；单节点显示消费占比 + 消费条数。
 - 曲线标题“Topic 速率曲线”，同样单线切换。
-- 每分钟明细表：时间、生产条数、消费条数、生产速率、消费速率、失败、消费延迟/负责分区；分页展示，合计行是窗口合计。分钟表的“消费延迟”是该分钟 `produced - consumed`，不是 consumer lag。
+- 每分钟明细表：时间、生产条数、消费条数、生产速率、消费速率、失败、消费延迟；分页展示，合计行是窗口合计。分钟表的“消费延迟”是该分钟 `produced - consumed`，不是 consumer lag。
 - 数据源提示：`stats-*.json · 已按 Topic 过滤`；节点视角追加节点名。
 
 ### 10.4 采集配置
@@ -1053,13 +1181,14 @@ Admin 二级 Tab：
 
 右侧：
 
-1. **采集运行状态**：扫描间隔、文件游标、今日入库、最近写入、解析失败、数据库、明细存储条。
-2. **分区消费进度采集**：抓取频率下拉（30 秒/1 分钟/2 分钟/5 分钟）、覆盖集群/分区数、每次写入行数、保留天数、最近抓取、写入表。
-3. **跨机器采集**：SFTP（默认，推荐）、共享挂载、Jarboot 节点，三段说明。
+1. **采集运行状态**：扫描间隔、文件游标、今日入库、最近写入、解析失败、数据库状态、明细存储条。
+2. **MySQL 连接**：`host:port/database`、用户名、连接状态、schema 版本、各表行数；提供“测试连接/编辑连接”，密码留空表示不修改。
+3. **分区消费进度采集**：抓取频率下拉（30 秒/1 分钟/2 分钟/5 分钟）、Lag 采集模式（主组/全部活跃组）、覆盖集群/分区数、每次写入行数、保留天数、最近抓取、写入表。
+4. **跨机器采集**：SFTP（默认，推荐）、共享挂载、Jarboot 节点，三段说明。
 
 添加/编辑弹窗：
 
-- 名称、采集方式（四选一，SFTP 默认且标“推荐”）、目录路径、主机/端口、用户名、认证方式、私钥路径/密码、扫描间隔、文件匹配、高级项（递归、编码、host key 校验）。
+- 名称、采集方式（四选一，SFTP 默认且标“推荐”）、目录路径、主机/端口、用户名、认证方式、私钥路径/密码、扫描间隔、文件匹配、文件格式（AUTO/SNAPSHOT_JSON/JSONL）、计数模式（累计/增量）、高级项（递归、编码、host key 校验）。
 - “测试连接”展示：连接耗时、文件数、最新文件、解析样例、坏行数。
 - 保存后立即生效；密码留空表示不修改。
 - 删除目录需确认，提示“不会删除远程文件，只停止采集并保留历史数据”。
@@ -1084,7 +1213,7 @@ Admin 二级 Tab：
 - 搜索、仅看异常、计数 `128 / 128`。
 - 表：Topic、分区、副本、保留、大小、清理策略、状态、箭头。
 - 全部加载 + 虚拟滚动；不出现固定“前 N”。
-- 点击行打开右侧抽屉：分区与副本（完整分页）、ISR、Leader、Topic 配置；抽屉内“加载中/失败重试”。
+- 点击行打开右侧抽屉：分区与副本（完整分区表，容器内滚动）、ISR、Leader、Topic 配置；抽屉内“加载中/失败重试”。
 - 副本不足的 Topic 状态红色，分区行中 ISR 少于副本数标红。
 
 #### 10.5.4 消费者组
@@ -1096,7 +1225,7 @@ Admin 二级 Tab：
 
 #### 10.5.5 Topic 消费情况
 
-- 顶部：Topic 下拉（可搜索）、消费者组下拉（新增，见 7.6）、抓取频率提示、刷新。
+- 顶部：Topic 下拉（可搜索）、消费者组下拉（已确认）、抓取频率提示、刷新。
 - KPI：分区数、总 Lag、消费速率、最大分区 Lag（含分区号）。
 - 分区消费进度表：分区、当前 Offset、Log End、Lag、消费速率、状态；点击行切换单分区曲线；选中行高亮。
 - 消费延迟趋势卡：
@@ -1130,12 +1259,14 @@ Admin 二级 Tab：
 - 加载：骨架屏/行占位，不显示 `0` 冒充数据。
 - 空：说明“没有数据”的原因（未采集/时间范围无数据/没有权限），给下一步动作。
 - 错误：错误码、可读原因、重试按钮；Admin 保留旧快照。
+- MySQL 不可用：概览/Topic/消费页显示“数据库未连接”，给“去配置”入口；采集配置页显示连接错误与重试。
+- 快照解析失败：目录卡片显示坏对象数、最近错误文件和行号，不把 0 当成功。
 - 禁用：无权限时写按钮置灰并提示“需要管理员”。
 
 ### 10.8 主题与可访问性
 
 - 复用原型 `--jb-*` 变量；亮色下对比度 ≥ 4.5:1。
-- 图表颜色 8 色循环，除颜色外同时用图例文字区分；不只靠颜色表达状态。
+- 图表颜色用固定调色板 + 黄金角 HSL 生成，除颜色外同时用图例文字区分；不只靠颜色表达状态。
 - 键盘：Tab 可到所有按钮/下拉；抽屉 Esc 关闭；焦点回到触发元素。
 - 表格表头 `scope="col"`；图表 `role="img"` + `aria-label`。
 - 数字使用等宽字体，右对齐；时间显示本地时区。
@@ -1173,7 +1304,7 @@ Admin 二级 Tab：
 添加目录
   → 选择 SFTP（默认）
   → 填主机/用户/私钥
-  → 测试连接：登录 → 列目录 → 读最新文件前 3 行 → 解析
+  → 测试连接：登录 → 列目录 → 读最新文件 → 解析 1 个快照对象
   → 保存（密码 AES 加密）→ 立即扫描一次
   → 目录卡片变“监听中”，显示最新文件/今日入库
 ```
@@ -1191,7 +1322,7 @@ Admin 二级 Tab：
   → Topic 明细页 node 下拉只显示该 Topic 有数据的节点
 ```
 
-注意：节点切换不改变历史数据归属；rebalance 后的归属变化体现在新分钟的数据里。
+注意：节点切换不改变历史数据归属；rebalance 后的归属变化体现在新分钟的数据里。业务不上报分区，节点视角只比较消费占比，不推断“谁负责哪些分区”。
 
 ### 11.5 Admin 60 秒刷新
 
@@ -1212,7 +1343,7 @@ Admin 二级 Tab：
 每 N 秒（默认 60）
   → 遍历启用的 Admin 集群
   → AdminClient.listConsumerGroups
-  → 选主组（每个 Topic 一个）
+  → 按 lagGroupMode 选组：PRIMARY_PER_TOPIC 每 Topic 一个主组；ALL_ACTIVE 全部活跃组
   → listConsumerGroupOffsets(group)
   → listOffsets(所有分区)
   → 计算 lag，批量写 kafka_partition_lag
@@ -1234,7 +1365,7 @@ Admin 二级 Tab：
   → 二次确认（输入集群名或勾选确认）
   → 删除本地配置 + 关闭连接 + 清缓存
   → 若是当前集群，切到第一个
-  → 最后一个集群禁止删除
+  → 删除最后一个后显示空态 + “添加集群”入口
 ```
 
 ---
@@ -1261,9 +1392,10 @@ Admin 二级 Tab：
 - 授权：Admin 只读接口对所有登录用户开放；目录/集群/频率修改仅管理员。
 - 凭据：AES 加密；日志、异常、接口响应全部脱敏；前端不把密码写 localStorage。
 - SFTP：默认严格 host key；私钥文件权限校验（POSIX 600）；禁止把私钥内容存 JSON。
+- MySQL：独立最小权限账号，密码 AES 加密；连接串不回显密码；禁止 `LOAD DATA LOCAL INFILE`。
 - Kafka：优先 TLS；SASL 密码不落日志；`AdminClient` 的 `client.id` 带插件前缀，便于审计。
 - Web：所有动态文本 `textContent`/转义，禁止 `innerHTML` 拼接用户输入；抽屉/表格渲染统一转义。
-- 审计：新增/编辑/删除目录、修改频率、新增/编辑/删除集群、手动同步、加入 Lag 采集，全部记录操作人、时间、对象、结果。
+- 审计：新增/编辑/删除目录、修改 MySQL 连接、修改频率、新增/编辑/删除集群、手动同步、加入 Lag 采集，全部记录操作人、时间、对象、结果。
 - SSRF：bootstrap 和 SFTP 主机由管理员配置，普通用户不可写；仍校验端口范围 1–65535，禁止空 host。
 
 ### 12.3 可观测性
@@ -1285,7 +1417,7 @@ Admin 二级 Tab：
 | Kafka 协议 | PLAINTEXT、SSL、SASL_PLAINTEXT、SASL_SSL（PLAIN/SCRAM-SHA-256/512） |
 | Kafka 模式 | ZooKeeper 与 KRaft 均可（Admin API 不依赖 ZK） |
 | 操作系统 | Linux（主）、Windows（Jarboot 本机） |
-| 数据库 | Derby（宿主默认）；SQL 不使用数据库方言特性过强的语法 |
+| 数据库 | MySQL 8.0（InnoDB，`utf8mb4_bin`）；不支持 Derby/其他库 |
 | JDK | 17 |
 | 浏览器 | Chrome/Edge 最近两个大版本 |
 
@@ -1295,7 +1427,8 @@ Admin 二级 Tab：
 - 单次趋势查询最多 128 个分区；超过要求先筛选，避免 1,000 条曲线。
 - 单次响应序列点上限 2,000/分区；超过降采样。
 - 入库队列满时丢弃本轮扫描（不是丢已读数据），下一轮从游标继续。
-- 数据库剩余空间 < 200 MB 时停止写入并告警。
+- 数据库连接连续失败 3 次或写入失败率 > 5% 时进入降级态并告警；不尝试清空历史数据自救。
+- `ALL_ACTIVE` 开启前估算 Lag 行数，超过 1 亿行/7 天时要求管理员二次确认。
 
 ---
 
@@ -1315,6 +1448,7 @@ plugins/kafka-monitor-plugin/
 │   ├── config/
 │   │   ├── PluginConfig.java
 │   │   ├── PluginConfigStore.java
+│   │   ├── DatabaseConfig.java
 │   │   ├── SourceConfig.java
 │   │   └── ClusterConfig.java
 │   ├── collect/
@@ -1325,10 +1459,13 @@ plugins/kafka-monitor-plugin/
 │   │   ├── IngestService.java
 │   │   └── LagCollector.java
 │   ├── parse/
-│   │   ├── StatsParser.java
-│   │   └── SampleRecord.java
+│   │   ├── SnapshotParser.java
+│   │   ├── CounterNormalizer.java
+│   │   └── TopicSample.java
 │   ├── store/
+│   │   ├── DataSourceProvider.java
 │   │   ├── SampleRepository.java
+│   │   ├── CounterStateRepository.java
 │   │   ├── CursorRepository.java
 │   │   ├── LagRepository.java
 │   │   └── SchemaInitializer.java
@@ -1389,6 +1526,16 @@ plugins/kafka-monitor-plugin/
     <version>0.2.20</version>
   </dependency>
   <dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-jdbc</artifactId>
+    <scope>provided</scope>
+  </dependency>
+  <dependency>
+    <groupId>com.mysql</groupId>
+    <artifactId>mysql-connector-j</artifactId>
+    <version>8.0.33</version>
+  </dependency>
+  <dependency>
     <groupId>org.slf4j</groupId>
     <artifactId>slf4j-api</artifactId>
     <scope>provided</scope>
@@ -1399,11 +1546,13 @@ plugins/kafka-monitor-plugin/
 运行参数：
 
 - Kafka 客户端关闭 JMX reporter（`metric.reporters` 设为空），避免与宿主 JMX 命名冲突；
-- 所有客户端 `client.id` 带 `kafka-monitor-` 前缀，便于在 broker 侧识别连接。
+- 所有客户端 `client.id` 带 `kafka-monitor-` 前缀，便于在 broker 侧识别连接；
+- MySQL 驱动显式 `Class.forName("com.mysql.cj.jdbc.Driver")`，不依赖 SPI 自动发现；
+- 如果宿主已自带 MySQL 驱动，把插件依赖改为 `provided` 并从 shade 排除，避免同名类版本冲突。
 
 打包：
 
-- 使用 `maven-shade-plugin` 把 `kafka-clients`、`jsch` 打成普通 uber-jar，排除 `META-INF/*.SF/*.DSA/*.RSA`，`createDependencyReducedPom=false`。
+- 使用 `maven-shade-plugin` 把 `kafka-clients`、`jsch`、`mysql-connector-j` 打成普通 uber-jar，排除 `META-INF/*.SF/*.DSA/*.RSA`，`createDependencyReducedPom=false`。
 - 不要使用 `spring-boot-maven-plugin` 的 `repackage`；插件必须是普通 jar，不能有 `BOOT-INF/` 嵌套结构。
 - `provided` 依赖不进入插件 jar，避免与宿主类冲突。
 - 产物 `target/kafka-monitor-plugin.jar`，复制到 `${JARBOOT_HOME}/plugins/server/`。
@@ -1432,21 +1581,23 @@ plugins/kafka-monitor-plugin/
 
 | 层 | 用例 |
 | --- | --- |
-| 解析 | 规范 JSONL、字段别名、无时区、epoch 秒/毫秒、坏行、超长行、未知字段、重复分钟 |
-| 游标 | 新文件、追加、截断、同名替换、文件删除后恢复、半行 |
-| 入库 | 同分钟重复覆盖、批事务回滚、Derby 重启恢复、保留清理 |
-| SFTP | 密码/私钥、目录不存在、认证失败、host key 不匹配、断线重连、续读 |
-| 查询 | 全部/单节点、时间边界、空窗口、跨天、今日累计、Top N |
-| Admin | 三协议连接、认证失败、无权限、128 Topic、24 组、单 Topic 抽屉、组筛选 |
-| Lag | 单组/多组、无提交位点、Lag=0、分区新增、分区下线、采集失败 |
-| 页面 | 亮/暗主题、空态、错误态、抽屉 Esc、时间非法、显示全部分区、计数不截断 |
-| 兼容 | Kafka 2.8/3.4/3.6；Linux/Windows；Chrome/Edge |
+| 解析 | 真实快照样例、空 map、只有 `produceFail` 的 Topic、全角 Topic 键、`updateTs`/`updateTime` 冲突、累计/增量两种模式、三张 map 同语义计数、旧 JSONL 别名 |
+| 计数 | 首次快照只建基线、连续快照差值、计数器回退、跨天重置、重复 `updateTs`、乱序快照、同分钟多快照累加 |
+| 游标 | 新文件、JSONL 追加、快照原地覆盖（大小不变）、截断、同名替换、文件删除后恢复 |
+| 入库 | MySQL 事务回滚、计数状态与分钟行同事务、批大小、保留清理、连接断开重连 |
+| SFTP | 密码/私钥、目录不存在、认证失败、host key 不匹配、断线重连、续读、整文件快照读取 |
+| 查询 | 全部/单节点、时间边界、空窗口、跨天、今日累计、节点消费占比、Top N |
+| Admin | 三协议连接、认证失败、无权限、128 Topic、24 组、单 Topic 抽屉、组筛选、消费者组下拉 |
+| Lag | 单组/多组、ALL_ACTIVE、无提交位点、Lag=0、分区新增、分区下线、采集失败 |
+| 页面 | 亮/暗主题、空态、错误态、抽屉 Esc、时间非法、显示全部分区、计数不截断、MySQL 连接失败 |
+| 兼容 | Kafka 2.8/3.4/3.6；MySQL 8.0；Linux/Windows；Chrome/Edge |
 
 集成测试建议：
 
-- Derby 用临时目录启动，测试前建表、测试后删除。
-- SFTP 用 Apache MINA SSHD 起一个内嵌服务器，准备测试文件。
+- MySQL 用 Testcontainers `mysql:8.0` 或本地实例，测试前建库、测试后删库；必须验证 `utf8mb4_bin` 下 `Foo`/`foo` 不冲突。
+- SFTP 用 Apache MINA SSHD 起一个内嵌服务器，准备“单对象快照”“覆盖写”“JSONL 追加”三类文件。
 - Kafka 用 Testcontainers 或本地 compose；CI 无 Docker 时用 Mock AdminClient 单测快照逻辑。
+- 累计计数用固定时钟 + 固定样例做表驱动测试，避免依赖当前时间。
 
 ### 14.2 验收清单
 
@@ -1454,16 +1605,20 @@ plugins/kafka-monitor-plugin/
 - [ ] 速率曲线单线，可切换生产/消费，不出现双线同屏。
 - [ ] 节点下拉真实联动 KPI、曲线、Topic 表和合计。
 - [ ] Topic 名称可点击进入明细，明细结构与概览一致，粒度收敛到 Topic。
-- [ ] Topic 明细可选节点，单节点显示负责分区/消费占比。
-- [ ] 采集配置默认 SFTP，支持本机/共享挂载；添加目录可测试连接。
-- [ ] 分区消费进度抓取频率可配置，落库 Derby，修改后不重启生效。
-- [ ] Admin 只读；集群可新增/编辑/删除；删除只删本地配置。
-- [ ] Admin 快照进入/切集群拉一次，激活期间 60 秒刷新，与采集独立。
+- [ ] Topic 明细可选节点，单节点显示消费占比/消费条数；不出现“负责分区”。
+- [ ] 真实快照样例能解析出 2 个 Topic，`produceFail` 为空时失败数为 0；有失败数据时与成功 map 按同一累计逻辑做差。
+- [ ] `CUMULATIVE` 模式首次快照不产生曲线尖峰，第二份快照开始产生增量；`DELTA` 模式直接入库。
+- [ ] 采集配置默认 SFTP，支持本机/共享挂载；添加目录可测试连接、选择格式与计数模式。
+- [ ] MySQL 连接可配置、可测试；密码脱敏；连不上时插件降级但不拖垮 Server。
+- [ ] 分区消费进度抓取频率可配置，落库 MySQL，修改后不重启生效。
+- [ ] Admin 只读；集群可新增/编辑/删除；删除只删本地配置；删除最后一个显示空态。
+- [ ] Admin 快照只含集群摘要，Topics/Groups 列表分页加载；进入/切集群拉一次，激活期间 60 秒刷新。
 - [ ] Topics 128 个全部可滚动查看，计数 128/128，不截断。
 - [ ] 消费者组 24 个全部可查看，计数 24/24，不截断。
 - [ ] Topic 抽屉按需加载，分区/副本/配置完整；不一次性拉全部 Topic 详情。
 - [ ] 组抽屉支持 Topic 筛选，成员分配和 Lag 表联动，“筛选内 Lag”正确。
-- [ ] Topic 消费情况支持组选择、分区进度、Lag 趋势、单分区/多分区、Top 8、显示全部。
+- [ ] Topic 消费情况支持消费者组选择、分区进度、Lag 趋势、单分区/多分区、Top 8、显示全部。
+- [ ] `ALL_ACTIVE` 可开启，组数不被截断；超过 8 组有容量提示和二次确认。
 - [ ] 消费延迟趋势时间范围可选到秒，非法起止自动纠正。
 - [ ] 空态、错误态、权限不足、集群不可达都有明确提示，不显示假数据。
 
@@ -1473,13 +1628,13 @@ plugins/kafka-monitor-plugin/
 
 | 阶段 | 内容 | 交付 |
 | --- | --- | --- |
-| P0 骨架 | pom、插件入口、配置存储、建表、页面壳、`/status` | 可启动、可打开空页面 |
-| P1 采集 | 本机/SFTP/挂载、解析、游标、入库、概览/Topic API 与页面 | 监控主链路可用 |
-| P2 Admin 基础 | 集群 CRUD、AdminClientPool、快照、Broker/Topic/Group 列表、Topic/Group 抽屉 | Admin 只读可用 |
-| P3 消费与 Lag | Lag 采集、分区进度、趋势、组选择、Top N、时间范围、保留清理 | 消费页完整 |
+| P0 骨架 | pom、插件入口、MySQL 连接池/建表、配置存储、页面壳、`/status` | 可启动、可打开空页面 |
+| P1 采集 | 本机/SFTP/挂载、快照解析、累计差/增量、游标、入库、概览/Topic API 与页面 | 监控主链路可用 |
+| P2 Admin 基础 | 集群 CRUD、AdminClientPool、快照、Broker/Topic/Group 列表、Topic/Group 抽屉、消费者组下拉 | Admin 只读可用 |
+| P3 消费与 Lag | Lag 采集、ALL_ACTIVE、分区进度、趋势、组选择、Top N、时间范围、保留清理 | 消费页完整 |
 | P4 加固 | 权限/审计、容量保护、错误态、测试、打包、README、截图更新 | 可交付 |
 
-依赖关系：P1 不依赖 Admin；P2 不依赖 Lag 明细；P3 依赖 P2 的集群配置和 AdminClientPool。
+依赖关系：P1 不依赖 Admin；P2 不依赖 Lag 明细；P3 依赖 P2 的集群配置和 AdminClientPool。P0 需要先拿到 MySQL 库名、账号和建库权限；没有库时只能做页面壳，不能验收采集。
 
 “Jarboot 节点”采集模式放在 P4 之后，作为独立迭代；首版页面保留入口但标注“需节点安装插件”，避免用户误以为已可用。
 
@@ -1489,25 +1644,23 @@ plugins/kafka-monitor-plugin/
 
 ### 16.1 需要业务方确认
 
-1. **统计 JSON 的真实字段名**：本文按规范格式定义，并做常见别名兼容。请提供一份真实样例（脱敏即可），确认 `minute`、`produced`、`consumed`、`failed`、`partitions` 的实际命名。
-2. **是否上报分区归属**：如果业务程序不输出 `partitions`，Topic 明细的“负责分区”只能显示 `—`；是否需要在业务侧补充。
-3. **Topic 消费情况的消费者组**：Lag 必须绑定消费组。本文建议增加“消费者组”下拉，默认每 Topic 主组；是否接受在原型上补这个控件。
-4. **Lag 采集范围**：默认“每 Topic 一个主组”。是否允许管理员开启“全部活跃组”（容量风险见 6.3）。
-5. **默认 Top N**：暂定 8；是否改成 5 或 10。
-6. **保留天数**：Topic 明细 30 天、Lag 明细 7 天、小时聚合 30 天，是否符合运维要求。
-7. **节点模式**：首版是否必须支持 Jarboot 节点采集，还是 P4 以后再做。
+1. **默认 Top N**：暂定 8；是否改成 5 或 10。
+2. **保留天数**：Topic 明细 30 天、Lag 明细 7 天、小时聚合 30 天，是否符合运维要求。
+3. **节点模式**：首版是否必须支持 Jarboot 节点采集，还是 P4 以后再做。
 
 ### 16.2 技术风险
 
 | 风险 | 影响 | 缓解 |
 | --- | --- | --- |
-| Derby 数据量增长 | 查询变慢、磁盘满 | 保留策略、小时聚合、容量告警、默认单组采集 |
-| Admin 全量元数据耗时 | 首屏慢 | 后台分批构建缓存；首屏先返回集群摘要和 Topic/Group 总数，分区/URP 计数为 `null` 时显示“计算中”；60 秒快照不等待全量扫描 |
-| 消费者组过多 | Lag 采集放大 | 主组模式、最多 8 组、超限拒绝 |
+| MySQL 数据量增长 | 查询变慢、磁盘满 | 保留策略、小时聚合、容量告警、默认单组采集 |
+| MySQL 不可用/权限不足 | 监控与 Admin 消费页不可用 | 独立连接池、降级态、30 秒重试、建表脚本与最小权限清单 |
+| ALL_ACTIVE 组数过多 | Lag 采集放大 | 开启前估算、>8 组建议 5 分钟并二次确认、不静默截断 |
+| 累计计数回退/跨天 | 曲线尖峰或负数 | `counter_state` 基线、回退按重置处理、跨天首快照只建基线 |
+| 业务程序重复写同一快照 | 数据重复/偏大 | `updateTs` 幂等、状态表、同分钟多快照累加 |
+| 全角/非法 Topic 键 | 监控页有、Admin 匹配不到 | 样例已确认是脱敏占位；解析器原样保留并记录 `INVALID_TOPIC_KEY` 告警，要求生产数据输出合法 ASCII Topic |
 | SFTP 网络抖动 | 采集延迟 | 游标、退避、断点续读、状态可见 |
 | Kafka 版本差异 | 部分 API 不支持 | 以 2.6 为基线，启动时探测，降级字段显示 `—` |
-| 业务程序重复写同一分钟 | 数据覆盖/偏大 | 同批次聚合、游标幂等、文档要求一次写全 |
-| 两台机器 rebalance 重叠 | 集群合计短暂偏大 | 文档说明；可选按分区去重增强 |
+| 两台机器 rebalance 重叠 | 集群合计短暂偏大 | 文档说明；不做分区级去重，Admin 分区 Lag 为准 |
 | 密码迁移 | 换机后无法解密 | 文档明确重新输入；配置备份不含可用密钥 |
 
 ---
@@ -1521,22 +1674,22 @@ plugins/kafka-monitor-plugin/
 | `03-overview-consume-dark.png` | 概览 | 消费速率切换 |
 | `04-topic-dark.png` | Topic 明细 | 全部节点 |
 | `05-topic-node1-dark.png` | Topic 明细 | 单节点视角 |
-| `06-config-dark.png` | 采集配置 | 目录/状态/抓取频率/跨机器 |
+| `06-config-dark.png` | 采集配置 | 目录/运行状态/MySQL 连接/抓取频率/跨机器 |
 | `07-add-directory-dark.png` | 添加目录 | SFTP 默认 |
 | `08-admin-overview-dark.png` | Admin 集群概览 | 暗色 |
 | `08b-admin-overview-light.png` | Admin 集群概览 | 亮色 |
 | `09-admin-topics-dark.png` | Admin Topics | 128 全量 |
-| `10-admin-topic-drawer-dark.png` | Topic 抽屉 | 分区副本 + 配置 |
+| `10-admin-topic-drawer-dark.png` | Topic 抽屉 | 全部分区（容器内滚动）+ 配置 |
 | `11-admin-groups-dark.png` | Admin 消费者组 | 24 全量 |
 | `12-admin-group-drawer-dark.png` | 组抽屉 | 全部 Topic |
 | `12b-admin-group-drawer-filter-dark.png` | 组抽屉 | 筛选单 Topic |
 | `13-admin-add-cluster-dark.png` | 添加集群 | SASL_SSL 表单 |
 | `14-admin-edit-cluster-dark.png` | 编辑集群 | 回填 |
 | `15-admin-delete-cluster-dark.png` | 删除集群 | 只删本地配置 |
-| `16-admin-consumption-all-dark.png` | Topic 消费情况 | 全部 6 分区 |
+| `16-admin-consumption-all-dark.png` | Topic 消费情况 | 消费者组 + 全部 6 分区 |
 | `17-admin-consumption-single-dark.png` | Topic 消费情况 | 单分区 |
 | `18-admin-consumption-range-dark.png` | Topic 消费情况 | 自定义时间范围 |
-| `19-admin-consumption-topn-dark.png` | Topic 消费情况 | Top 8 |
+| `19-admin-consumption-topn-dark.png` | Topic 消费情况 | 组切换 + Top 8 |
 | `20-admin-consumption-showall-dark.png` | Topic 消费情况 | 显示全部 |
 
 ## 附录 B 术语
@@ -1544,11 +1697,14 @@ plugins/kafka-monitor-plugin/
 | 术语 | 含义 |
 | --- | --- |
 | 上报节点 | 运行业务 Kafka 程序、产出统计文件的机器，如 `node-1` |
+| 业务快照 | 业务程序输出的一份 JSON，包含当天各 Topic 的累计 map（已确认）；解析器兼容增量 map |
+| 累计模式 | `CUMULATIVE`，map 值是当天累计，插件做差后入库 |
+| 增量模式 | `DELTA`，map 值就是区间增量，直接入库 |
 | 主组 | 每个 Topic 默认用于 Lag 采集和展示的消费者组 |
 | 窗口差额 | 选中时间窗口内“生产成功 - 消费成功”，不是 Kafka Lag |
 | Log End Offset | 分区当前最新消息位点 |
 | Committed Offset | 消费者组已提交的位点 |
 | Lag | `Log End Offset - Committed Offset` |
 | URP | Under Replicated Partitions，副本不足分区 |
-| 快照 | Admin 一次拉取并缓存的集群摘要数据 |
-| 游标 | 每个采集文件已成功入库的字节位置 |
+| Admin 快照 | Admin 一次拉取并缓存的集群摘要数据，不含 Topic/Group 全量列表 |
+| 游标 | 每个采集文件已成功入库的字节位置/文件指纹 |

@@ -23,7 +23,7 @@ const shots = [
     { name: '08-admin-overview-dark', query: '?theme=dark&tab=admin' },
     { name: '08b-admin-overview-light', query: '?theme=light&tab=admin' },
     { name: '09-admin-topics-dark', query: '?theme=dark&tab=admin&admin=topics' },
-    { name: '10-admin-topic-drawer-dark', query: '?theme=dark&tab=admin&admin=topics&drawer=topic&name=order-events', viewport: true },
+    { name: '10-admin-topic-drawer-dark', query: '?theme=dark&tab=admin&admin=topics&drawer=topic&name=order-events', viewport: true, height: 1400 },
     { name: '11-admin-groups-dark', query: '?theme=dark&tab=admin&admin=groups' },
     { name: '12-admin-group-drawer-dark', query: '?theme=dark&tab=admin&admin=groups&drawer=group&name=user-etl', viewport: true, height: 1400 },
     { name: '12b-admin-group-drawer-filter-dark', query: '?theme=dark&tab=admin&admin=groups&drawer=group&name=user-etl&groupfilter=user-behavior', viewport: true, height: 1120 },

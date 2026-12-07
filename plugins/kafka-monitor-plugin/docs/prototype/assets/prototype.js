@@ -19,14 +19,14 @@
         { key: 'risk-alert', parts: 4, share: 0.0097, failDay: 26, seed: 6.4 }
     ];
 
-    /* 两台机器同一消费者组：分区归属不同，消费量按分区拆分 */
+    /* 两台机器同一消费者组：分区由 Kafka 自动再均衡，消费量按实测占比拆分 */
     var NODES = {
         all: { label: '全部节点', long: '全部节点（2 台汇总）' },
         'node-1': { label: 'node-1', long: 'node-1 · 10.20.8.31', host: '10.20.8.31', produce: 0.55 },
         'node-2': { label: 'node-2', long: 'node-2 · 10.20.8.42', host: '10.20.8.42', produce: 0.45 }
     };
 
-    /* 每个 Topic 的分区在 node-1 / node-2 之间的归属（示例） */
+    /* 每个 Topic 在两台机器之间的示例消费量权重（不推断分区归属） */
     var NODE_SPLIT = {
         'order-events': [7, 5],
         'payment-callback': [5, 3],
@@ -77,14 +77,6 @@
         return TOPICS.reduce(function (sum, topic) {
             return sum + topic.share * consumeShare(topic.key, node);
         }, 0);
-    }
-
-    function ownedPartitions(topic, node) {
-        var split = NODE_SPLIT[topic];
-        if (node === 'all') {
-            return split[0] + split[1];
-        }
-        return node === 'node-1' ? split[0] : split[1];
     }
 
     /* ================= 数据生成（模拟分钟级入库结果） ================= */
@@ -357,8 +349,8 @@
                 topic
                     ? (nodeKey === 'all'
                         ? '落后生产 <span class="warn">' + fmt(win.produceSum - win.consumeSum) + '</span> 条'
-                        : '占全局 <b>' + (consumeShare(topic.key, nodeKey) * 100).toFixed(1) + '%</b> · 负责 '
-                            + ownedPartitions(topic.key, nodeKey) + '/' + topic.parts + ' 分区')
+                        : '占全局 <b>' + (consumeShare(topic.key, nodeKey) * 100).toFixed(1) + '%</b> · 消费 '
+                            + fmt(win.consumeSum) + ' 条')
                     : (nodeKey === 'all'
                         ? '落后生产 <span class="warn">' + fmt(win.produceSum - win.consumeSum) + '</span> 条'
                         : '占全部节点 <b>' + (aggregateConsumeShare(nodeKey) * 100).toFixed(1) + '%</b>')),
@@ -371,12 +363,11 @@
             if (nodeKey === 'all') {
                 cards.push(kpiCard('delay', '消费延迟',
                     fmt(win.produceSum - win.consumeSum) + '<span class="unit">条</span>',
-                    '失败 <span class="' + (fail ? 'warn' : 'ok') + '">' + fail + '</span> 条 · ' + topic.parts + ' 分区'));
+                    '失败 <span class="' + (fail ? 'warn' : 'ok') + '">' + fail + '</span> 条 · 窗口生产-消费'));
             } else {
-                cards.push(kpiCard('delay', '负责分区',
-                    ownedPartitions(topic.key, nodeKey) + '<span class="unit">/ ' + topic.parts + ' 分区</span>',
-                    '消费占比 <b>' + (consumeShare(topic.key, nodeKey) * 100).toFixed(1) + '%</b> · 消费 '
-                        + fmt(win.consumeSum) + ' 条'));
+                cards.push(kpiCard('delay', '消费占比',
+                    (consumeShare(topic.key, nodeKey) * 100).toFixed(1) + '<span class="unit">%</span>',
+                    '消费 <b>' + fmt(win.consumeSum) + '</b> 条 · 不推断分区归属'));
             }
         } else {
             cards.push(kpiCard('panel', '采集状态',
@@ -516,28 +507,18 @@
     }
 
     /* ================= Topic 明细 ================= */
-    function partitionRange(topic, node) {
-        var split = NODE_SPLIT[topic];
-        var start = node === 'node-1' ? 0 : split[0];
-        var end = start + (node === 'node-1' ? split[0] : split[1]) - 1;
-        return 'P' + start + '–P' + end;
-    }
-
     function renderNodeBar(range, topic) {
         var track = document.getElementById('node-track');
         if (!track) {
             return;
         }
-        var split = NODE_SPLIT[topic.key];
-        var totalParts = split[0] + split[1];
         track.innerHTML = ['node-1', 'node-2'].map(function (key) {
-            var owned = key === 'node-1' ? split[0] : split[1];
-            var pct = owned / totalParts * 100;
+            var pct = consumeShare(topic.key, key) * 100;
             var count = buildWindow(range, topic.share, key, topic.key).consumeSum;
             return '<button class="node-seg ' + (key === 'node-1' ? 'n1' : 'n2')
                 + (nodeKey === key ? ' is-active' : '') + '" type="button" data-node="' + key + '"'
-                + ' style="flex:' + owned + '">'
-                + '<span class="node-seg-name">' + key + ' · ' + owned + '/' + totalParts + ' 分区</span>'
+                + ' style="flex:' + pct + '">'
+                + '<span class="node-seg-name">' + key + ' · ' + NODES[key].host + '</span>'
                 + '<span class="node-seg-stat"><b>' + pct.toFixed(1) + '%</b> · ' + fmt(count) + ' 条</span>'
                 + '</button>';
         }).join('');
@@ -606,7 +587,7 @@
             var minuteFail = topic.failDay > 0 && m % 41 === 0 ? 1 : 0;
             var lastCell = nodeKey === 'all'
                 ? '<td class="num muted">' + fmt(Math.max(backlog, 0)) + '</td>'
-                : '<td class="num muted">' + partitionRange(topic.key, nodeKey) + '</td>';
+                : '<td class="num muted">' + (consumeShare(topic.key, nodeKey) * 100).toFixed(1) + '%</td>';
             rows.push('<tr>'
                 + '<td class="updated">' + clockAt(m) + '</td>'
                 + '<td class="num">' + fmt(produce) + '</td>'
@@ -620,7 +601,7 @@
         document.getElementById('topic-rows').innerHTML = rows.join('');
         document.getElementById('minute-count').textContent = String(rows.length);
         document.getElementById('minute-pager').textContent = '1 / ' + Math.ceil(range.minutes / 12);
-        document.getElementById('topic-extra-head').textContent = nodeKey === 'all' ? '消费延迟' : '负责分区';
+        document.getElementById('topic-extra-head').textContent = nodeKey === 'all' ? '消费延迟' : '消费占比';
 
         var totals = {
             produce: fmt(win.produceSum),
@@ -809,6 +790,7 @@
         adminTab = 'overview';
     }
     var consumptionTopicKey = params.get('ctopic') || 'risk-alert';
+    var consumptionGroupKey = params.get('cgroup') || '';
     var consumptionPartitionKey = params.get('cpartition') || 'all';
     var consumptionRangeStart = params.get('cstart') || '00:00:00';
     var consumptionRangeEnd = params.get('cend') || '14:34:00';
@@ -1161,6 +1143,17 @@
             topic = topics[0];
             consumptionTopicKey = topic.name;
         }
+        var topicGroups = expandGroups(cluster).filter(function (group) {
+            return group.topics && group.topics.split(',').map(function (item) { return item.trim(); })
+                .indexOf(topic.name) !== -1;
+        });
+        if (!topicGroups.length) {
+            topicGroups = [{ name: '未采集组', state: 'Empty', members: 0, topics: topic.name, lag: 0, coordinator: 1 }];
+        }
+        if (!consumptionGroupKey || !topicGroups.some(function (group) { return group.name === consumptionGroupKey; })) {
+            consumptionGroupKey = topicGroups[0].name;
+        }
+        var groupScale = consumptionGroupKey === topicGroups[0].name ? 1 : 0.62;
         if (consumptionPartitionKey !== 'all') {
             var parsed = parseInt(consumptionPartitionKey, 10);
             if (isNaN(parsed) || parsed < 0 || parsed >= topic.partitions) {
@@ -1168,7 +1161,17 @@
             }
         }
 
-        var stats = buildPartitionStats(topic);
+        var stats = buildPartitionStats(topic).map(function (item) {
+            if (groupScale === 1) { return item; }
+            var lag = Math.max(0, Math.round(item.lag * groupScale));
+            return {
+                partition: item.partition,
+                current: Math.max(0, item.end - lag),
+                end: item.end,
+                lag: lag,
+                rate: Math.max(1, Math.round(item.rate * groupScale))
+            };
+        });
         var totalLag = stats.reduce(function (sum, item) { return sum + item.lag; }, 0);
         var totalRate = stats.reduce(function (sum, item) { return sum + item.rate; }, 0);
         var maxStat = stats.reduce(function (max, item) { return item.lag > max.lag ? item : max; }, stats[0]);
@@ -1177,6 +1180,10 @@
         var topicOptions = topics.map(function (item) {
             return '<option value="' + item.name + '"' + (item.name === topic.name ? ' selected' : '') + '>'
                 + item.name + '（' + item.partitions + ' 分区）</option>';
+        }).join('');
+        var groupOptions = topicGroups.map(function (group) {
+            return '<option value="' + group.name + '"' + (group.name === consumptionGroupKey ? ' selected' : '') + '>'
+                + group.name + ' · ' + group.state + '</option>';
         }).join('');
         var partitionOptions = '<option value="all"' + (selected === null ? ' selected' : '') + '>全部 '
             + topic.partitions + ' 个分区</option>'
@@ -1229,19 +1236,20 @@
         document.getElementById('admin-panel-consumption').innerHTML =
             '<div class="consume-toolbar card">'
             + '<label class="mini-field big"><span>Topic</span><select id="consume-topic">' + topicOptions + '</select></label>'
+            + '<label class="mini-field big"><span>消费者组</span><select id="consume-group">' + groupOptions + '</select></label>'
             + '<span class="flex"></span>'
             + '<span class="tag local">每分钟抓取入库</span>'
             + '<span class="hint">抓取频率可在「采集配置」中调整</span>'
             + '</div>'
             + '<div class="kpis admin-kpis consume-kpis">'
             + kpiCard('topic', 'Topic 分区', topic.partitions + '<span class="unit">个</span>', topic.name + ' · RF ' + topic.rf)
-            + kpiCard('delay', '总 Lag', fmt(totalLag) + '<span class="unit">条</span>', '所选 Topic 全部分区之和', true)
-            + kpiCard('activity', '消费速率', fmt(totalRate) + '<span class="unit">条/秒</span>', '全部分区当前合计')
+            + kpiCard('delay', '总 Lag', fmt(totalLag) + '<span class="unit">条</span>', consumptionGroupKey + ' · 所选 Topic 全部分区之和', true)
+            + kpiCard('activity', '消费速率', fmt(totalRate) + '<span class="unit">条/秒</span>', consumptionGroupKey + ' · 全部分区当前合计')
             + kpiCard('layers', '最大分区 Lag', fmt(maxStat.lag) + '<span class="unit">条</span>', 'P' + maxStat.partition, maxStat.lag > 5000)
             + '</div>'
             + '<article class="card table-card consume-table">'
             + '<div class="table-head"><div><h3>分区消费进度</h3>'
-            + '<p class="hint">' + topic.name + ' · 每分钟抓取一次并写入数据库，点击行可在下方只看该分区</p></div>'
+            + '<p class="hint">' + topic.name + ' · ' + consumptionGroupKey + ' · 每分钟抓取一次并写入数据库，点击行可在下方只看该分区</p></div>'
             + '<span class="flex"></span><span class="count-pill">' + topic.partitions + ' 个分区</span></div>'
             + '<div class="table-wrap scroll-y compact"><table class="admin-table">'
             + '<colgroup><col style="width:12%"><col style="width:22%"><col style="width:22%"><col style="width:18%">'
@@ -1251,7 +1259,7 @@
             + '<article class="card lag-card">'
             + '<div class="chart-head">'
             + '<div class="chart-title"><h3>消费延迟趋势</h3>'
-            + '<p class="hint">' + (selected === null
+            + '<p class="hint">' + consumptionGroupKey + ' · ' + (selected === null
                 ? (truncated
                     ? '默认展示 Lag 最高的前 8 个分区（共 ' + topic.partitions + ' 个）'
                     : '全部 ' + topic.partitions + ' 个分区 · 每条曲线对应一个分区')
@@ -1320,8 +1328,7 @@
             + '<span class="hint-inline">保留 ' + topic.retention + ' · ' + topic.size + '</span>';
 
         var partitionRows = '';
-        var limit = Math.min(topic.partitions, 8);
-        for (var i = 0; i < limit; i++) {
+        for (var i = 0; i < topic.partitions; i++) {
             var leader = cluster.brokers[i % cluster.brokers.length].id;
             var replicas = [];
             var isr = [];
@@ -1367,8 +1374,8 @@
             + '<div class="drawer-kpi"><span>副本数</span><b>' + topic.rf + '</b></div>'
             + '<div class="drawer-kpi"><span>占用空间</span><b>' + topic.size + '</b></div>'
             + '</div>'
-            + '<section class="drawer-section"><h3>分区与副本 <span class="count-pill">前 ' + limit + ' / ' + topic.partitions + '</span></h3>'
-            + '<div class="table-wrap"><table><colgroup><col style="width:12%"><col style="width:16%"><col style="width:34%">'
+            + '<section class="drawer-section"><h3>分区与副本 <span class="count-pill">全部 ' + topic.partitions + '</span></h3>'
+            + '<div class="table-wrap scroll-y"><table><colgroup><col style="width:12%"><col style="width:16%"><col style="width:34%">'
             + '<col style="width:26%"><col style="width:12%"></colgroup>'
             + '<thead><tr><th>分区</th><th>Leader</th><th>副本</th><th>ISR</th><th>状态</th></tr></thead>'
             + '<tbody>' + partitionRows + '</tbody></table></div></section>'
@@ -1550,6 +1557,12 @@
     consumePanel.addEventListener('change', function (event) {
         if (event.target.id === 'consume-topic') {
             consumptionTopicKey = event.target.value;
+            consumptionGroupKey = '';
+            consumptionPartitionKey = 'all';
+            renderAdminConsumption();
+        }
+        if (event.target.id === 'consume-group') {
+            consumptionGroupKey = event.target.value;
             consumptionPartitionKey = 'all';
             renderAdminConsumption();
         }

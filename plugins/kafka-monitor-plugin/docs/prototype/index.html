@@ -506,11 +506,30 @@
                         <div><dt>今日入库</dt><dd>1,438 行</dd></div>
                         <div><dt>最近写入</dt><dd>14:31:56</dd></div>
                         <div><dt>解析失败</dt><dd class="ok">0</dd></div>
-                        <div><dt>数据库</dt><dd>Derby · 本地</dd></div>
                     </dl>
                     <div class="storage">
-                        <div class="storage-row"><span>明细存储</span><b>12.4 MB / 512 MB</b></div>
+                        <div class="storage-row"><span>表数据估算</span><b>3.2 GB / 50 GB</b></div>
                         <div class="bar"><span></span></div>
+                    </div>
+                </article>
+
+                <article class="card side-card">
+                    <div class="card-head" style="margin-bottom:2px">
+                        <h2>MySQL 连接</h2>
+                        <span class="state">已连接</span>
+                    </div>
+                    <dl class="kv">
+                        <div><dt>地址</dt><dd class="mono">10.20.8.31:3306</dd></div>
+                        <div><dt>版本</dt><dd>MySQL 8.0</dd></div>
+                        <div><dt>库名</dt><dd class="mono">jarboot_kafka_monitor</dd></div>
+                        <div><dt>账号</dt><dd class="mono">kafka_monitor</dd></div>
+                        <div><dt>连接池</dt><dd>8 连接 · 空闲 6</dd></div>
+                        <div><dt>建表版本</dt><dd>v3 · 7 张表</dd></div>
+                    </dl>
+                    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+                        <button class="btn ghost sm" type="button">测试连接</button>
+                        <button class="btn ghost sm" type="button">编辑连接</button>
+                        <button class="btn ghost sm danger-ghost" type="button">重新建表</button>
                     </div>
                 </article>
 
@@ -535,7 +554,7 @@
                         <div><dt>保留</dt><dd>7 天（可配置）</dd></div>
                         <div><dt>历史归档</dt><dd>超 7 天按小时降采样</dd></div>
                         <div><dt>最近抓取</dt><dd>14:34:00</dd></div>
-                        <div><dt>写入表</dt><dd class="mono">kafka_partition_offset</dd></div>
+                        <div><dt>写入表</dt><dd class="mono">kafka_partition_lag</dd></div>
                     </dl>
                 </article>
 
@@ -562,7 +581,7 @@
     </section>
 
     <footer class="page-foot">
-        <span>页面激活时每 60 秒增量刷新；首次进入或重新激活时从数据库读取一次全量快照。</span>
+        <span>监控页读取插件 MySQL 分钟表；Admin 进入或切集群拉一次集群摘要，激活期间每 60 秒刷新。</span>
         <span>接口前缀 <code>/api/jarboot/plugin-kafka</code></span>
     </footer>
 </main>
