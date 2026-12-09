@@ -25,7 +25,10 @@ public class PluginConfigStore {
     private static final String CONFIG_DIR = "conf/kafka-monitor";
     private static final String CONFIG_FILE = "config.json";
 
-    private final ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    private final ObjectMapper mapper = new ObjectMapper()
+        // 旧版本写入过派生字段（如 local），反序列化时忽略未知字段，避免整份配置读失败退回默认值
+        .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+        .enable(SerializationFeature.INDENT_OUTPUT);
     private final Path configPath;
     private volatile PluginConfig config;
 
@@ -51,6 +54,12 @@ public class PluginConfigStore {
                 && !copy.database.password.startsWith(AES_PREFIX)) {
                 copy.database.password = AES_PREFIX + AesUtils.encrypt(copy.database.password);
             }
+            if (null != copy.sources) {
+                for (PluginConfig.Source source : copy.sources) {
+                    source.password = encryptSecret(source.password);
+                    source.privateKeyPassphrase = encryptSecret(source.privateKeyPassphrase);
+                }
+            }
             Path temp = configPath.resolveSibling(CONFIG_FILE + ".tmp");
             mapper.writeValue(temp.toFile(), copy);
             Files.move(temp, configPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
@@ -58,6 +67,29 @@ public class PluginConfigStore {
         } catch (Exception e) {
             log.warn("[kafka-monitor-plugin] 保存配置失败: {}", e.getMessage());
         }
+    }
+
+    /** 目录密码/私钥口令按需解密；已经是明文（历史配置或环境变量注入）时原样返回。 */
+    public String decrypt(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        if (!value.startsWith(AES_PREFIX)) {
+            return value;
+        }
+        try {
+            return AesUtils.decrypt(value.substring(AES_PREFIX.length()));
+        } catch (Exception e) {
+            log.warn("[kafka-monitor-plugin] 目录凭据解密失败: {}", e.getMessage());
+            return "";
+        }
+    }
+
+    private String encryptSecret(String value) {
+        if (value == null || value.isEmpty() || value.startsWith(AES_PREFIX)) {
+            return value;
+        }
+        return AES_PREFIX + AesUtils.encrypt(value);
     }
 
     public String plainPassword() {
@@ -87,6 +119,12 @@ public class PluginConfigStore {
                 result = mapper.readValue(configPath.toFile(), PluginConfig.class);
                 if (null == result.database) {
                     result.database = new PluginConfig.Database();
+                }
+                if (null == result.lag) {
+                    result.lag = new PluginConfig.Lag();
+                }
+                if (null == result.sources) {
+                    result.sources = new java.util.ArrayList<>();
                 }
             } catch (Exception e) {
                 log.warn("[kafka-monitor-plugin] 读取配置失败，使用默认值: {}", e.getMessage());

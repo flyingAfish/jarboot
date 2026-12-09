@@ -25,6 +25,12 @@ public class KafkaDataSourceProvider implements DisposableBean {
 
     private final PluginConfigStore configStore;
     private final SchemaInitializer schemaInitializer;
+    private final java.util.concurrent.ScheduledExecutorService retryExecutor =
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "kafka-monitor-db-retry");
+            thread.setDaemon(true);
+            return thread;
+        });
     private volatile HikariDataSource dataSource;
     private volatile JdbcTemplate jdbcTemplate;
     private volatile String lastError;
@@ -36,6 +42,16 @@ public class KafkaDataSourceProvider implements DisposableBean {
 
     @EventListener(ApplicationReadyEvent.class)
     public void onReady() {
+        connect();
+        // 降级态自愈：连不上时每 30 秒重试一次，不阻断 Jarboot 启动
+        retryExecutor.scheduleWithFixedDelay(this::retryIfDown, 30, 30, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    private void retryIfDown() {
+        if (isReady()) {
+            return;
+        }
+        log.info("[kafka-monitor-plugin] MySQL 仍不可用（{}），重试连接", lastError);
         connect();
     }
 
@@ -83,6 +99,11 @@ public class KafkaDataSourceProvider implements DisposableBean {
         return null != jdbcTemplate;
     }
 
+    /** 当前连接池；降级态返回 null，供事务模板按需取用。 */
+    public HikariDataSource dataSource() {
+        return dataSource;
+    }
+
     public String lastError() {
         return lastError;
     }
@@ -118,6 +139,7 @@ public class KafkaDataSourceProvider implements DisposableBean {
 
     @Override
     public synchronized void destroy() {
+        retryExecutor.shutdownNow();
         close();
     }
 

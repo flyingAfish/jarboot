@@ -153,40 +153,14 @@ public class KafkaAdminService {
             copy.put("assignments", assignments);
             return copy;
         }).collect(Collectors.toList());
-        List<String> subscriptions = list(detail.get("subscriptions")).stream()
-            .map(this::text).filter(topic::equals).collect(Collectors.toList());
+        List<String> subscriptions = stringList(detail.get("subscriptions")).stream()
+            .filter(topic::equals).collect(Collectors.toList());
         long filteredLag = lag.stream().mapToLong(item -> num(item.get("lag"))).sum();
         filtered.put("lag", lag);
         filtered.put("members", members);
         filtered.put("subscriptions", subscriptions);
         filtered.put("filteredLag", filteredLag);
         return filtered;
-    }
-
-    public Map<String, Object> emptyConsumptionPartitions(String clusterId, String topic, String group) {
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("clusterId", clusterId);
-        data.put("topic", topic);
-        data.put("group", group == null ? "" : group);
-        data.put("partitions", new ArrayList<>());
-        data.put("totalLag", 0);
-        data.put("maxLag", 0);
-        data.put("maxPartition", -1);
-        data.put("pending", true);
-        return data;
-    }
-
-    public Map<String, Object> emptyTrend(String clusterId, String topic, String group, long from, long to) {
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("clusterId", clusterId);
-        data.put("topic", topic);
-        data.put("group", group == null ? "" : group);
-        data.put("from", from);
-        data.put("to", to);
-        data.put("downsampled", false);
-        data.put("series", new ArrayList<>());
-        data.put("pending", true);
-        return data;
     }
 
     public Map<String, Object> testConnection(Map<String, Object> body) {
@@ -370,6 +344,9 @@ public class KafkaAdminService {
             topic.put("status", offline > 0 ? "不可用" : (urp > 0 ? "副本不足" : "正常"));
             topic.put("urp", urp);
             topic.put("offline", offline);
+            topic.put("earliestOffset", -1L);
+            topic.put("latestOffset", -1L);
+            topic.put("offsetPartial", offline > 0);
             topics.add(topic);
 
             Map<String, Object> detail = new LinkedHashMap<>(topic);
@@ -380,6 +357,8 @@ public class KafkaAdminService {
 
         // 批次 2 只做元数据快照；Log End Offset 在部分存在离线分区的集群上会长时间阻塞，
         // 这里不参与快照主链路，Lag 数据留到批次 3 的按分区采集处理。
+        fillTopicOffsets(admin, topics, topicDetails, (int) Math.min(timeout, 5000));
+
         List<Map<String, Object>> groups = new ArrayList<>();
         Map<String, Map<String, Object>> groupDetails = new LinkedHashMap<>();
         String groupWarning = null;
@@ -454,8 +433,73 @@ public class KafkaAdminService {
         return new LiveModel(snapshot, topics, groups, topicDetails, groupDetails);
     }
 
-    private void fillLogEnds(AdminClient admin, Map<TopicPartition, Long> logEnds, int timeout) {
-        if (logEnds.isEmpty()) {
+    /**
+     * 聚合 Topic 所有可用分区的最早/最新偏移量。只读取有 leader 的分区，
+     * 离线分区会让整批 listOffsets 失败，因此不进入请求；页面用 offsetPartial 标识不完整。
+     */
+    private void fillTopicOffsets(AdminClient admin, List<Map<String, Object>> topics,
+                                  Map<String, Map<String, Object>> topicDetails, int timeout) {
+        Map<TopicPartition, OffsetSpec> request = new LinkedHashMap<>();
+        for (Map<String, Object> topic : topics) {
+            Map<String, Object> detail = topicDetails.get(text(topic.get("name")));
+            if (detail == null) {
+                continue;
+            }
+            for (Map<String, Object> partition : list(detail.get("partitionDetails"))) {
+                if (num(partition.get("leader")) < 0) {
+                    continue;
+                }
+                request.put(new TopicPartition(text(topic.get("name")), (int) num(partition.get("partition"))),
+                    OffsetSpec.earliest());
+            }
+        }
+        if (request.isEmpty()) {
+            return;
+        }
+        try {
+            Map<TopicPartition, org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo> earliest =
+                admin.listOffsets(request, new ListOffsetsOptions().timeoutMs(timeout))
+                    .all().get(timeout, TimeUnit.MILLISECONDS);
+
+            Map<TopicPartition, OffsetSpec> latestRequest = new LinkedHashMap<>();
+            request.keySet().forEach(tp -> latestRequest.put(tp, OffsetSpec.latest()));
+            Map<TopicPartition, org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo> latest =
+                admin.listOffsets(latestRequest, new ListOffsetsOptions().timeoutMs(timeout))
+                    .all().get(timeout, TimeUnit.MILLISECONDS);
+
+            Map<String, long[]> sums = new LinkedHashMap<>();
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            earliest.forEach((tp, info) -> {
+                long[] sum = sums.computeIfAbsent(tp.topic(), k -> new long[2]);
+                sum[0] += info.offset();
+                counts.merge(tp.topic(), 1, Integer::sum);
+            });
+            latest.forEach((tp, info) -> sums.computeIfAbsent(tp.topic(), k -> new long[2])[1] += info.offset());
+
+            for (Map<String, Object> topic : topics) {
+                String name = text(topic.get("name"));
+                int count = counts.getOrDefault(name, 0);
+                if (count <= 0) {
+                    continue;
+                }
+                long[] sum = sums.get(name);
+                topic.put("earliestOffset", sum[0]);
+                topic.put("latestOffset", sum[1]);
+                topic.put("offsetPartitions", count);
+                Map<String, Object> detail = topicDetails.get(name);
+                if (detail != null) {
+                    detail.put("earliestOffset", sum[0]);
+                    detail.put("latestOffset", sum[1]);
+                    detail.put("offsetPartitions", count);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[kafka-monitor] 读取 Topic 最早/最新偏移量失败: {}", rootMessage(e));
+            topics.forEach(topic -> topic.put("offsetError", true));
+        }
+    }
+
+    private void fillLogEnds(AdminClient admin, Map<TopicPartition, Long> logEnds, int timeout) {        if (logEnds.isEmpty()) {
             return;
         }
         try {
@@ -503,7 +547,9 @@ public class KafkaAdminService {
                 Map<String, Object> memberItem = new LinkedHashMap<>();
                 memberItem.put("memberId", member.consumerId());
                 memberItem.put("clientId", member.clientId());
-                memberItem.put("host", member.host());
+                // 消费端上报的 host 形如 "/192.168.52.1"，去掉前导斜杠方便阅读
+                String memberHost = member.host() == null ? "—" : member.host().replaceFirst("^/+", "");
+                memberItem.put("host", memberHost);
                 List<Map<String, Object>> assignments = new ArrayList<>();
                 if (member.assignment() != null) {
                     Map<String, List<Integer>> byTopic = new LinkedHashMap<>();
@@ -523,6 +569,42 @@ public class KafkaAdminService {
             }
 
             List<Map<String, Object>> lag = new ArrayList<>();
+            // 快照里的 logEnds 只有分区键、值全为 null（批次 2 为了不被离线分区拖住，未取 LEO）。
+            // P8：先对缺失分区做一次批量 ListOffsets（每组一次 RPC），失败再按分区回退，
+            // 避免 24 组 × 每分区一次调用把首屏拖到分钟级。
+            Map<TopicPartition, Long> missing = new HashMap<>();
+            for (TopicPartition tp : offsets.keySet()) {
+                if (logEnds.get(tp) == null) {
+                    missing.put(tp, null);
+                }
+            }
+            if (!missing.isEmpty()) {
+                try {
+                    Map<TopicPartition, OffsetSpec> request = new HashMap<>();
+                    missing.keySet().forEach(tp -> request.put(tp, OffsetSpec.latest()));
+                    long batchTimeout = Math.max(2000L, timeout);
+                    int batchTimeoutMs = (int) Math.min(Integer.MAX_VALUE, batchTimeout);
+                    Map<TopicPartition, org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo> result =
+                        admin.listOffsets(request, new ListOffsetsOptions().timeoutMs(batchTimeoutMs))
+                            .all().get(batchTimeout, TimeUnit.MILLISECONDS);
+                    result.forEach((tp, info) -> logEnds.put(tp, info.offset()));
+                } catch (Exception e) {
+                    log.warn("[kafka-monitor] 批量读取 Log End Offset 失败，回退逐分区: {}", rootMessage(e));
+                    for (TopicPartition tp : missing.keySet()) {
+                        if (logEnds.get(tp) != null) {
+                            continue;
+                        }
+                        try {
+                            Long end = admin.listOffsets(Collections.singletonMap(tp, OffsetSpec.latest()),
+                                    new ListOffsetsOptions().timeoutMs(Math.max(1000, timeout)))
+                                .partitionResult(tp).get(Math.max(1000, timeout), TimeUnit.MILLISECONDS).offset();
+                            logEnds.put(tp, end);
+                        } catch (Exception ignored) {
+                            log.warn("[kafka-monitor] 读取 {} 的 Log End Offset 失败: {}", tp, rootMessage(ignored));
+                        }
+                    }
+                }
+            }
             long totalLag = 0;
             for (Map.Entry<TopicPartition, OffsetAndMetadata> entry : offsets.entrySet()) {
                 TopicPartition tp = entry.getKey();
@@ -639,6 +721,19 @@ public class KafkaAdminService {
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> list(Object value) {
         return value instanceof List ? (List<Map<String, Object>>) value : new ArrayList<>();
+    }
+
+    private List<String> stringList(Object value) {
+        if (!(value instanceof List)) {
+            return new ArrayList<>();
+        }
+        List<String> result = new ArrayList<>();
+        for (Object item : (List<Object>) value) {
+            if (item != null) {
+                result.add(String.valueOf(item));
+            }
+        }
+        return result;
     }
 
     private List<Integer> ids(List<Node> nodes) {

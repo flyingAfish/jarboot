@@ -2,6 +2,9 @@ package io.github.majianzheng.jarboot.plugin.kafka.query;
 
 import io.github.majianzheng.jarboot.common.JarbootException;
 import io.github.majianzheng.jarboot.plugin.kafka.admin.KafkaAdminService;
+import io.github.majianzheng.jarboot.plugin.kafka.collect.CapacityEstimator;
+import io.github.majianzheng.jarboot.plugin.kafka.config.PluginConfig;
+import io.github.majianzheng.jarboot.plugin.kafka.config.PluginConfigStore;
 import io.github.majianzheng.jarboot.plugin.kafka.store.KafkaDataSourceProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -21,10 +24,13 @@ import java.util.stream.Collectors;
 public class AdminQueryService {
     private final KafkaDataSourceProvider dataSource;
     private final KafkaAdminService kafkaAdminService;
+    private final PluginConfigStore configStore;
 
-    public AdminQueryService(KafkaDataSourceProvider dataSource, KafkaAdminService kafkaAdminService) {
+    public AdminQueryService(KafkaDataSourceProvider dataSource, KafkaAdminService kafkaAdminService,
+                             PluginConfigStore configStore) {
         this.dataSource = dataSource;
         this.kafkaAdminService = kafkaAdminService;
+        this.configStore = configStore;
     }
 
     private JdbcTemplate jdbc() {
@@ -242,14 +248,9 @@ public class AdminQueryService {
             partitions.add((int) num(row.get("partition_no")));
         }
 
-        List<Map<String, Object>> subscriptions = jdbc().queryForList(
+        List<String> subscriptions = jdbc().queryForList(
             "SELECT topic_name FROM kafka_group_subscription WHERE cluster_key = ? AND group_id = ? ORDER BY topic_name",
-            clusterId, groupId).stream().map(row -> str(row.get("topic_name"))).collect(Collectors.toList())
-            .stream().map(name -> {
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("topic", name);
-                return item;
-            }).collect(Collectors.toList());
+            clusterId, groupId).stream().map(row -> str(row.get("topic_name"))).collect(Collectors.toList());
 
         StringBuilder lagSql = new StringBuilder("SELECT l.topic, l.partition_no, l.committed_offset, l.log_end_offset, l.lag "
             + "FROM kafka_partition_lag l JOIN (SELECT topic, partition_no, MAX(collect_time) mt "
@@ -281,17 +282,14 @@ public class AdminQueryService {
         data.put("state", group.get("state"));
         data.put("coordinator", group.get("coordinator"));
         data.put("members", new ArrayList<>(memberMap.values()));
-        data.put("subscriptions", subscriptions.stream().map(item -> item.get("topic")).collect(Collectors.toList()));
+        data.put("subscriptions", subscriptions);
         data.put("lag", lags);
         data.put("filteredLag", filteredLag);
         return data;
     }
 
     public Map<String, Object> consumptionPartitions(String clusterId, String topic, String group) {
-        if (kafkaAdminService.isLive(clusterId)) {
-            return kafkaAdminService.emptyConsumptionPartitions(clusterId, topic, group);
-        }
-        String groupId = group == null || group.isBlank() ? mainGroup(clusterId, topic) : group;
+        String groupId = resolveGroup(clusterId, topic, group);
         List<Map<String, Object>> rows = jdbc().queryForList(
             "SELECT l.* FROM kafka_partition_lag l JOIN (SELECT partition_no, MAX(collect_time) mt "
                 + "FROM kafka_partition_lag WHERE cluster_id = ? AND group_id = ? AND topic = ? GROUP BY partition_no) x "
@@ -302,8 +300,10 @@ public class AdminQueryService {
         long totalLag = 0;
         long maxLag = 0;
         int maxPartition = -1;
+        long collectTime = 0;
         for (Map<String, Object> row : rows) {
             long lag = num(row.get("lag"));
+            collectTime = Math.max(collectTime, num(row.get("collect_time")));
             totalLag += lag;
             if (lag > maxLag) {
                 maxLag = lag;
@@ -318,12 +318,16 @@ public class AdminQueryService {
             item.put("lag", lag);
             item.put("rate", rate);
             item.put("status", lag > 5000 ? "落后" : "正常");
+            item.put("noCommit", row.get("committed_offset") == null);
             partitions.add(item);
         }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("clusterId", clusterId);
         data.put("topic", topic);
         data.put("group", groupId);
+        data.put("live", kafkaAdminService.isLive(clusterId));
+        data.put("collectTime", collectTime);
+        data.put("empty", partitions.isEmpty());
         data.put("partitions", partitions);
         data.put("totalLag", totalLag);
         data.put("maxLag", maxLag);
@@ -333,16 +337,23 @@ public class AdminQueryService {
 
     public Map<String, Object> trend(String clusterId, String topic, String group, long from, long to,
                                      String partitions, int topN, boolean showAll) {
-        if (kafkaAdminService.isLive(clusterId)) {
-            return kafkaAdminService.emptyTrend(clusterId, topic, group, from, to);
-        }
         long[] range = resolveLagRange(from, to);
-        from = range[0];
-        to = range[1];
-        String groupId = group == null || group.isBlank() ? mainGroup(clusterId, topic) : group;
+        try {
+            long[] span = LagQueryGuards.normalizeSpan(range[0], range[1]);
+            from = span[0];
+            to = span[1];
+        } catch (IllegalArgumentException e) {
+            throw new JarbootException(4002, e.getMessage());
+        }
+        String groupId = resolveGroup(clusterId, topic, group);
         List<Integer> selected = parsePartitions(partitions);
         if (!showAll && selected.isEmpty()) {
             selected = topPartitions(clusterId, groupId, topic, topN);
+        }
+        try {
+            LagQueryGuards.checkPartitionCount(selected.size());
+        } catch (IllegalArgumentException e) {
+            throw new JarbootException(4003, e.getMessage());
         }
         List<Object> args = new ArrayList<>(Arrays.asList(clusterId, groupId, topic, from, to));
         StringBuilder sql = new StringBuilder("SELECT partition_no, collect_time, lag FROM kafka_partition_lag "
@@ -384,9 +395,11 @@ public class AdminQueryService {
         data.put("clusterId", clusterId);
         data.put("topic", topic);
         data.put("group", groupId);
+        data.put("live", kafkaAdminService.isLive(clusterId));
         data.put("from", from);
         data.put("to", to);
         data.put("downsampled", downsampled);
+        data.put("empty", series.isEmpty());
         data.put("series", series);
         return data;
     }
@@ -399,6 +412,47 @@ public class AdminQueryService {
         data.put("minuteRows", jdbc().queryForObject("SELECT COUNT(*) FROM kafka_topic_minute", Long.class));
         data.put("lagRows", jdbc().queryForObject("SELECT COUNT(*) FROM kafka_partition_lag", Long.class));
         data.put("lastIngestAt", jdbc().queryForObject("SELECT MAX(updated_at) FROM kafka_topic_minute", Long.class));
+        data.put("capacity", capacity());
+        return data;
+    }
+
+    /**
+     * 容量水位：当前行数 + 按“分区数 × 采集频率 × 保留天数”估算的稳态行数。
+     * 估算与页面提示共用 {@link CapacityEstimator}，避免两套口径。
+     */
+    public Map<String, Object> capacity() {
+        Map<String, Object> data = new LinkedHashMap<>();
+        // 以「最近一轮实际写入的分区数」为基数，避免历史累积行数把估算顶得过高
+        long partitions = jdbc().queryForObject(
+            "SELECT COUNT(*) FROM kafka_partition_lag WHERE collect_time = "
+                + "(SELECT MAX(collect_time) FROM kafka_partition_lag)", Long.class);
+        long lagRows = jdbc().queryForObject("SELECT COUNT(*) FROM kafka_partition_lag", Long.class);
+        long hourRows = 0;
+        try {
+            hourRows = jdbc().queryForObject("SELECT COUNT(*) FROM kafka_partition_lag_hour", Long.class);
+        } catch (Exception ignored) {
+            // 小时表尚未创建时按 0 处理
+        }
+        int intervalSeconds = 60;
+        int retentionDays = 7;
+        PluginConfig.Lag lag = configStore.get().lag;
+        if (null != lag) {
+            intervalSeconds = Math.max(10, lag.intervalSeconds);
+            retentionDays = Math.max(1, lag.retentionDays);
+        }
+        long rowsPerDay = CapacityEstimator.rowsPerDay((int) partitions, intervalSeconds);
+        long rowsInWindow = CapacityEstimator.rowsInWindow((int) partitions, intervalSeconds, retentionDays);
+        data.put("partitions", partitions);
+        data.put("intervalSeconds", intervalSeconds);
+        data.put("retentionDays", retentionDays);
+        data.put("lagRows", lagRows);
+        data.put("lagHourRows", hourRows);
+        data.put("rowsPerDay", rowsPerDay);
+        data.put("rowsInWindow", rowsInWindow);
+        data.put("level", CapacityEstimator.level(rowsInWindow));
+        data.put("warnRows", CapacityEstimator.LEVEL_WARN_ROWS);
+        data.put("dangerRows", CapacityEstimator.LEVEL_DANGER_ROWS);
+        data.put("allActiveConfirmRows", CapacityEstimator.ALL_ACTIVE_CONFIRM_ROWS);
         return data;
     }
 
@@ -499,6 +553,27 @@ public class AdminQueryService {
                 + "WHERE g.cluster_key = ? AND s.topic_name = ? ORDER BY g.member_count DESC, g.group_id LIMIT 1",
             String.class, clusterId, topic);
         return groups.isEmpty() ? "" : groups.get(0);
+    }
+
+    /**
+     * 页面未指定消费者组时选一个“主组”。
+     *
+     * <p>LIVE 集群直接看 Lag 表：同一 Topic 可能有多个组（高可用双机同组或迁移期的新旧组），
+     * 取最近一次采集里总 Lag 最大的组作为默认展示，避免选到一个早已停用的空组。</p>
+     */
+    private String resolveGroup(String clusterId, String topic, String group) {
+        if (group != null && !group.isBlank()) {
+            return group;
+        }
+        if (kafkaAdminService.isLive(clusterId)) {
+            List<String> groups = jdbc().queryForList(
+                "SELECT group_id FROM kafka_partition_lag WHERE cluster_id = ? AND topic = ? AND collect_time = "
+                    + "(SELECT MAX(collect_time) FROM kafka_partition_lag WHERE cluster_id = ? AND topic = ?) "
+                    + "GROUP BY group_id ORDER BY SUM(lag) DESC, group_id LIMIT 1",
+                String.class, clusterId, topic, clusterId, topic);
+            return groups.isEmpty() ? "" : groups.get(0);
+        }
+        return mainGroup(clusterId, topic);
     }
 
     private List<Integer> topPartitions(String clusterId, String group, String topic, int topN) {

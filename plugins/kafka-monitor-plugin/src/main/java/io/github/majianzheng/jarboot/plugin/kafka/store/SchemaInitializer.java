@@ -20,6 +20,7 @@ public class SchemaInitializer {
         DataSource dataSource = jdbc.getDataSource();
         execute(dataSource, "db/schema.sql");
         migrateClusterColumns(jdbc);
+        migrateCursorColumns(jdbc);
         if (!seed) {
             return;
         }
@@ -66,6 +67,14 @@ public class SchemaInitializer {
         addColumn(jdbc, table, columns, "truststore_password", "VARCHAR(512) NULL");
         addColumn(jdbc, table, columns, "request_timeout_ms", "INT NOT NULL DEFAULT 12000");
         addColumn(jdbc, table, columns, "source_type", "VARCHAR(16) NOT NULL DEFAULT 'DEMO'");
+    }
+
+    private void migrateCursorColumns(JdbcTemplate jdbc) {
+        String table = "kafka_file_cursor";
+        java.util.Set<String> columns = new java.util.HashSet<>(jdbc.queryForList(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+            String.class, table));
+        addColumn(jdbc, table, columns, "missing_since", "BIGINT NULL");
     }
 
     private void addColumn(JdbcTemplate jdbc, String table, java.util.Set<String> columns,
