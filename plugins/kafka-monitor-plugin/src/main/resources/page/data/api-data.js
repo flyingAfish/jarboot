@@ -14,7 +14,7 @@
         }
         appLoaded = true;
         var script = document.createElement('script');
-        script.src = 'assets/app.js';
+        script.src = 'assets/app.js?v=20261209d';
         script.async = false;
         document.body.appendChild(script);
     }
@@ -50,3 +50,4 @@
         loadApp();
     });
 })();
+

@@ -49,6 +49,7 @@ public class ClusterAdminService {
         String bootstrap = text(body, "bootstrap", null);
         if (key == null || key.isBlank()) throw new JarbootException(400, "集群标识不能为空");
         if (bootstrap == null || bootstrap.isBlank()) throw new JarbootException(400, "bootstrap 不能为空");
+        validateBootstrap(bootstrap);
         Integer exists = dataSource.jdbc().queryForObject(
             "SELECT COUNT(*) FROM kafka_cluster WHERE cluster_key = ?", Integer.class, key);
         if (exists != null && exists > 0) throw new JarbootException(409, "集群标识已存在: " + key);
@@ -76,6 +77,9 @@ public class ClusterAdminService {
         Integer exists = dataSource.jdbc().queryForObject(
             "SELECT COUNT(*) FROM kafka_cluster WHERE cluster_key = ?", Integer.class, key);
         if (exists == null || exists == 0) throw new JarbootException(404, "集群不存在: " + key);
+        if (body.containsKey("bootstrap")) {
+            validateBootstrap(text(body, "bootstrap", null));
+        }
         List<String> sets = new ArrayList<>();
         List<Object> args = new ArrayList<>();
         set(sets, args, body, "name", "name");
@@ -139,6 +143,39 @@ public class ClusterAdminService {
         item.put("sourceType", row.get("source_type"));
         item.put("live", "LIVE".equalsIgnoreCase(String.valueOf(row.get("source_type"))));
         return item;
+    }
+
+    /**
+     * bootstrap 由管理员配置，仍需限制成 host:port 列表，避免空 host、非法端口和换行注入。
+     */
+    static void validateBootstrap(String value) {
+        if (value == null || value.isBlank()) {
+            throw new JarbootException(400, "bootstrap 不能为空");
+        }
+        String[] entries = value.split(",");
+        for (String entry : entries) {
+            String item = entry.trim();
+            if (item.isEmpty() || item.length() > 255) {
+                throw new JarbootException(400, "bootstrap 地址格式非法: " + item);
+            }
+            int colon = item.lastIndexOf(':');
+            if (colon < 0 || colon == item.length() - 1) {
+                throw new JarbootException(400, "bootstrap 必须是 host:port 格式: " + item);
+            }
+            String host = item.substring(0, colon).trim();
+            if (host.isEmpty() || host.indexOf('\n') >= 0 || host.indexOf('\r') >= 0) {
+                throw new JarbootException(400, "bootstrap 主机不能为空");
+            }
+            int port;
+            try {
+                port = Integer.parseInt(item.substring(colon + 1).trim());
+            } catch (NumberFormatException e) {
+                throw new JarbootException(400, "bootstrap 端口不是数字: " + item);
+            }
+            if (port < 1 || port > 65535) {
+                throw new JarbootException(400, "bootstrap 端口必须在 1-65535: " + item);
+            }
+        }
     }
 
     private void set(List<String> sets, List<Object> args, Map<String, Object> body, String key, String column) {

@@ -55,6 +55,11 @@
             <artifactId>mysql-connector-j</artifactId>
             <version>8.0.33</version>
         </dependency>
+        <dependency>
+            <groupId>com.github.mwiede</groupId>
+            <artifactId>jsch</artifactId>
+            <version>0.2.20</version>
+        </dependency>
     </dependencies>
 
     <build>
@@ -92,6 +97,7 @@
                                 <includes>
                                     <include>com.mysql:mysql-connector-j</include>
                                     <include>org.apache.kafka:kafka-clients</include>
+                                    <include>com.github.mwiede:jsch</include>
                                 </includes>
                             </artifactSet>
                             <filters>

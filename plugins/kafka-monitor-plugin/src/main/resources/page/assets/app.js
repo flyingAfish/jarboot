@@ -18,6 +18,34 @@
     var API_MODE = DATA.source === 'mysql';
     var API_CACHE = Object.create(null);
     var API_PENDING = Object.create(null);
+    var API_ERROR = Object.create(null);
+    var LAG_STATUS = null;
+
+    /* 统一 HTML 转义：所有来自接口/配置的文本进入 innerHTML 前必须经过这里 */
+    function esc(value) {
+        return String(value === null || value === undefined ? '' : value)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    var toastWrap = null;
+    function notify(message, type) {
+        if (!toastWrap) {
+            toastWrap = document.createElement('div');
+            toastWrap.className = 'toast-wrap';
+            toastWrap.setAttribute('aria-live', 'polite');
+            document.body.appendChild(toastWrap);
+        }
+        var item = document.createElement('div');
+        item.className = 'toast' + (type === 'error' ? ' is-error' : '');
+        item.textContent = String(message || '操作完成');
+        toastWrap.appendChild(item);
+        window.setTimeout(function () {
+            if (item.parentNode) {
+                item.parentNode.removeChild(item);
+            }
+        }, 4500);
+    }
 
     function dayStartMs() {
         if (DATA.seedDate) {
@@ -70,12 +98,17 @@
         }).then(function (response) {
             return response.json().then(function (payload) {
                 if (!response.ok || !payload.success) {
-                    throw new Error((payload && payload.msg) || ('HTTP ' + response.status));
+                    var error = new Error((payload && payload.msg) || ('HTTP ' + response.status));
+                    error.code = payload && payload.errorCode;
+                    throw error;
                 }
                 return payload.data;
             });
         }).then(onSuccess).catch(function (error) {
-            window.alert('操作失败：' + error.message);
+            // 4005：需要用户二次确认，交由调用方弹窗确认后重发，不再叠加一层错误提示
+            if (error.code !== 4005) {
+                notify('操作失败：' + error.message, 'error');
+            }
             if (onError) {
                 onError(error);
             }
@@ -88,6 +121,14 @@
             DATA.nodes = data.nodes;
             DATA.nodeSplit = data.nodeSplit;
             CLUSTERS = DATA.clusters;
+            /* bootstrap 会随采集目录新增节点，必须同步刷新引用与节点下拉 */
+            NODES = DATA.nodes;
+            TOPICS = DATA.topics;
+            NODE_SPLIT = DATA.nodeSplit;
+            if (!NODES[nodeKey]) {
+                nodeKey = 'all';
+            }
+            rebuildNodeSelects();
             if (!CLUSTERS.some(function (item) { return item.key === clusterKey; })) {
                 var live = CLUSTERS.filter(function (item) { return item.live; })[0];
                 clusterKey = live ? live.key : (CLUSTERS.length ? CLUSTERS[0].key : 'all');
@@ -98,13 +139,19 @@
         });
     }
 
-    function loadOverviewApi(callback) {
+    function loadOverviewApi(callback, force) {
         if (!API_MODE) {
             return null;
         }
         var key = rangeKey + '|' + nodeKey;
-        if (API_CACHE[key]) {
-            return API_CACHE[key];
+        var cached = API_CACHE[key];
+        if (force) {
+            API_PENDING[key] = false;
+            delete API_ERROR[key];
+        } else if (cached) {
+            return cached;
+        } else if (API_ERROR[key]) {
+            return null;
         }
         if (!API_PENDING[key]) {
             API_PENDING[key] = true;
@@ -115,19 +162,32 @@
                 function (data) {
                     API_CACHE[key] = data;
                     API_PENDING[key] = false;
+                    delete API_ERROR[key];
+                    markPageUpdated();
+                    callback();
+                }, function (error) {
+                    API_PENDING[key] = false;
+                    API_ERROR[key] = error && error.message ? error.message : '请求失败';
+                    notify('监控概览加载失败：' + API_ERROR[key], 'error');
                     callback();
                 });
         }
-        return null;
+        return cached || null;
     }
 
-    function loadTopicApi(topic, callback) {
+    function loadTopicApi(topic, callback, force) {
         if (!API_MODE) {
             return null;
         }
         var key = 'topic|' + topic + '|' + rangeKey + '|' + nodeKey;
-        if (API_CACHE[key]) {
-            return API_CACHE[key];
+        var cached = API_CACHE[key];
+        if (force) {
+            API_PENDING[key] = false;
+            delete API_ERROR[key];
+        } else if (cached) {
+            return cached;
+        } else if (API_ERROR[key]) {
+            return null;
         }
         if (!API_PENDING[key]) {
             API_PENDING[key] = true;
@@ -138,26 +198,34 @@
                 + '&node=' + encodeURIComponent(nodeKey), function (data) {
                     API_CACHE[key] = data;
                     API_PENDING[key] = false;
+                    delete API_ERROR[key];
+                    markPageUpdated();
+                    callback();
+                }, function (error) {
+                    API_PENDING[key] = false;
+                    API_ERROR[key] = error && error.message ? error.message : '请求失败';
+                    notify('Topic 明细加载失败：' + API_ERROR[key], 'error');
                     callback();
                 });
         }
-        return null;
+        return cached || null;
     }
 
-    function loadConsumptionApi(clusterId, topic, group, callback) {
+    function loadConsumptionApi(clusterId, topic, group, live, callback) {
         if (!API_MODE) {
             return null;
         }
         var startSec = parseClock(consumptionRangeStart, 0);
-        var endSec = parseClock(consumptionRangeEnd, 14 * 3600 + 34 * 60);
+        var endSec = parseClock(consumptionRangeEnd, 23 * 3600 + 59 * 60 + 59);
         if (endSec <= startSec) {
             endSec = Math.min(86399, startSec + 3600);
         }
-        var from = dayStartMs() + startSec * 1000;
-        var to = dayStartMs() + endSec * 1000;
+        var base0 = live ? todayStartMs() : dayStartMs();
+        var from = base0 + startSec * 1000;
+        var to = base0 + endSec * 1000;
         var selected = consumptionPartitionKey !== 'all' ? consumptionPartitionKey : '';
         var key = 'consumption|' + clusterId + '|' + topic + '|' + group + '|' + startSec + '|' + endSec
-            + '|' + selected + '|' + (consumptionShowAll ? 'all' : 'top');
+            + '|' + (live ? 'live' : 'demo') + '|' + selected + '|' + (consumptionShowAll ? 'all' : 'top');
         if (API_CACHE[key]) {
             return API_CACHE[key];
         }
@@ -177,25 +245,81 @@
                 API_CACHE[key] = { partitions: partitions, trend: trend };
                 API_PENDING[key] = false;
                 callback();
+            }, function () {
+                API_PENDING[key] = false;
             });
+        }, function () {
+            API_PENDING[key] = false;
         });
         return null;
     }
 
+    function todayStartMs() {
+        var today = new Date();
+        today.setHours(0, 0, 0, 0);
+        return today.getTime();
+    }
+
     function windowFromApi(data) {
         var series = data.series || [];
-        var produce = series.map(function (point) { return point.produced; });
-        var consume = series.map(function (point) { return point.consumed; });
+        var byTime = {};
+        series.forEach(function (point) { byTime[point.time] = point; });
+        var from = Number(data.from || 0);
+        var to = Number(data.to || 0);
+        var times = [];
+        if (from > 0 && to > from) {
+            // P8：按分钟铺满时间轴，缺失分钟留 null，曲线在该处断开，不跨缺口直连
+            for (var t = from; t < to; t += 60000) {
+                times.push(t);
+            }
+        } else {
+            times = series.map(function (point) { return point.time; });
+        }
+        var produce = [];
+        var consume = [];
+        var failed = [];
+        var interval = [];
+        var produceTotal = [];
+        var consumeTotal = [];
+        var produceSum = 0;
+        var consumeSum = 0;
+        times.forEach(function (time) {
+            var point = byTime[time];
+            var p = point ? Number(point.produced) : null;
+            var c = point ? Number(point.consumed) : null;
+            produce.push(p);
+            consume.push(c);
+            failed.push(point && point.failed !== undefined ? Number(point.failed) : null);
+            interval.push(point && point.intervalSec ? Number(point.intervalSec) : 60);
+            produceTotal.push(point && point.producedTotal !== undefined ? Number(point.producedTotal) : null);
+            consumeTotal.push(point && point.consumedTotal !== undefined ? Number(point.consumedTotal) : null);
+            if (p !== null && isFinite(p)) {
+                produceSum += p;
+            }
+            if (c !== null && isFinite(c)) {
+                consumeSum += c;
+            }
+        });
         return {
-            start: series.length ? minuteOfDay(series[0].time) : 0,
+            start: times.length ? minuteOfDay(times[0]) : 0,
             step: 1,
             stepSec: 60,
             produce: produce,
             consume: consume,
-            produceSum: produce.reduce(function (a, b) { return a + b; }, 0),
-            consumeSum: consume.reduce(function (a, b) { return a + b; }, 0),
-            labels: series.map(function (point) { return clockAt(minuteOfDay(point.time)); })
+            failed: failed,
+            interval: interval,
+            produceTotal: produceTotal,
+            consumeTotal: consumeTotal,
+            produceSum: produceSum,
+            consumeSum: consumeSum,
+            labels: times.map(function (time) { return clockAt(minuteOfDay(time)); })
         };
+    }
+
+    function pointCount(win) {
+        return win.produce.filter(function (value) {
+            return value !== null && value !== undefined && isFinite(value);
+        }).length;
     }
 
     var DAY_END = DATA.dayEnd; // 当前时间 14:34，单位分钟
@@ -208,6 +332,31 @@
     /* 每个 Topic 在两台机器之间的示例消费量权重（不推断分区归属） */
     var NODE_SPLIT = DATA.nodeSplit;
 
+    /* 节点下拉按 bootstrap 实际返回的节点重建（采集目录新增的机器不会硬编码在页面里） */
+    function rebuildNodeSelects() {
+        var keys = Object.keys(NODES);
+        keys.sort(function (a, b) {
+            if (a === 'all') {
+                return -1;
+            }
+            if (b === 'all') {
+                return 1;
+            }
+            return 0;
+        });
+        var html = keys.map(function (key) {
+            var node = NODES[key] || {};
+            var label = key === 'all' ? (node.label || '全部节点') : (node.long || node.label || key);
+            return '<option value="' + esc(key) + '">' + esc(label) + '</option>';
+        }).join('');
+        Array.prototype.forEach.call(document.querySelectorAll('[data-node-select]'), function (select) {
+            select.innerHTML = html;
+            select.value = NODES[nodeKey] ? nodeKey : 'all';
+        });
+    }
+
+    rebuildNodeSelects();
+
     var RANGES = {
         hour: { key: 'hour', label: '近 1 小时', minutes: 60 },
         six: { key: 'six', label: '近 6 小时', minutes: 360 },
@@ -216,9 +365,9 @@
 
     var rangeKey = 'hour';
     var seriesMode = params.get('series') === 'consume' ? 'consume' : 'produce';
-    var topicKey = params.get('topic') || 'order-events';
-    if (!TOPICS.some(function (item) { return item.key === topicKey; })) {
-        topicKey = 'order-events';
+    var topicKey = params.get('topic') || (TOPICS.length ? TOPICS[0].key : '');
+    if (TOPICS.length && !TOPICS.some(function (item) { return item.key === topicKey; })) {
+        topicKey = TOPICS[0].key;
     }
     var nodeKey = params.get('node') || 'all';
     if (!NODES[nodeKey]) {
@@ -238,7 +387,17 @@
             return 1;
         }
         var split = NODE_SPLIT[topic];
+        /* bootstrap 里会出现没有节点拆分数据的 Topic（例如只有文件源、没有分区归属），按 0 处理避免整页报错 */
+        if (!split || !split.length) {
+            return 0;
+        }
         var total = split[0] + split[1];
+        if (!total) {
+            return 0;
+        }
+        if (node !== 'node-1' && node !== 'node-2') {
+            return 0;
+        }
         return (node === 'node-1' ? split[0] : split[1]) / total;
     }
 
@@ -281,12 +440,35 @@
         return pad(hour) + ':' + pad(minute);
     }
 
+    function clockSecondsText(ms) {
+        if (!ms) {
+            return '—';
+        }
+        var date = new Date(ms);
+        return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+    }
+
+    function dateTimeText(ms) {
+        if (!ms) {
+            return '—';
+        }
+        var date = new Date(ms);
+        return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' '
+            + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+    }
+
     function fmt(value) {
         return Math.round(value).toLocaleString('en-US');
     }
 
     function fmt1(value) {
-        return value.toFixed(1);
+        // 速率统一一位；低于 1 条/秒时保留两位，避免 0.04 被显示成 0.0
+        var abs = Math.abs(Number(value) || 0);
+        return abs > 0 && abs < 1 ? Number(value).toFixed(2) : Number(value).toFixed(1);
+    }
+
+    function trimZeros(value) {
+        return String(Number(Number(value).toFixed(2)));
     }
 
     function buildWindow(range, share, node, topic) {
@@ -333,8 +515,9 @@
     }
 
     function niceScale(maxValue) {
-        var target = Math.max(maxValue * 1.18, 4);
-        var steps = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000];
+        // P8：低流量 Topic 只有 0.0x 条/秒，坐标轴不再固定从 0–4 起步，按数据自适应
+        var target = Math.max(maxValue * 1.18, 0.1);
+        var steps = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 25, 50, 100, 200, 500, 1000];
         var step = steps[steps.length - 1];
         for (var i = 0; i < steps.length; i++) {
             if (target / steps[i] <= 4.2) {
@@ -365,6 +548,72 @@
         return d;
     }
 
+    /* P10：曲线悬停——圆点与提示框跟随鼠标所在的分钟 */
+    function bindChartHover(element, ctx) {
+        var svgEl = element.querySelector('svg');
+        var hit = element.querySelector('.hv-hit');
+        var layer = element.querySelector('.chart-hover');
+        if (!svgEl || !hit || !layer) {
+            return;
+        }
+        var line = layer.querySelector('.hv-line');
+        var dot = layer.querySelector('.hv-dot');
+        var tip = layer.querySelector('.hv-tip');
+        var tipBg = tip.querySelector('.hv-tip-bg');
+        var tipTime = tip.querySelector('.hv-time');
+        var tipVal = tip.querySelector('.hv-val');
+        var tipW = 132;
+        var tipH = 42;
+        var stepX = ctx.plotW / (ctx.count - 1);
+
+        function hide() {
+            layer.setAttribute('visibility', 'hidden');
+            layer.setAttribute('opacity', '0');
+        }
+
+        function move(event) {
+            var rect = svgEl.getBoundingClientRect();
+            if (!rect.width) {
+                return;
+            }
+            var vx = (event.clientX - rect.left) * (ctx.W / rect.width);
+            var index = Math.round((vx - ctx.pad.left) / stepX);
+            index = Math.max(0, Math.min(ctx.count - 1, index));
+            var raw = ctx.rates[index];
+            if (raw === null || raw === undefined || !isFinite(raw)) {
+                hide();
+                return;
+            }
+            var rate = Number(raw);
+            var x = ctx.px(index);
+            var y = ctx.py(rate);
+            line.setAttribute('x1', x);
+            line.setAttribute('x2', x);
+            line.setAttribute('y1', y + 8);
+            line.setAttribute('y2', ctx.pad.top + ctx.plotH);
+            dot.setAttribute('cx', x);
+            dot.setAttribute('cy', y);
+
+            var tipX = Math.min(Math.max(x - tipW / 2, ctx.pad.left), ctx.W - ctx.pad.right - tipW);
+            var tipY = Math.max(4, y - tipH - 16);
+            tipBg.setAttribute('x', tipX);
+            tipBg.setAttribute('y', tipY);
+            tipTime.setAttribute('x', tipX + 12);
+            tipTime.setAttribute('y', tipY + 17);
+            tipTime.textContent = ctx.labels[index];
+            tipVal.setAttribute('x', tipX + 12);
+            tipVal.setAttribute('y', tipY + 33);
+            tipVal.textContent = fmt1(rate) + ' 条/秒';
+
+            layer.setAttribute('visibility', 'visible');
+            layer.setAttribute('opacity', '1');
+        }
+
+        hit.addEventListener('mousemove', move);
+        hit.addEventListener('mouseenter', move);
+        hit.addEventListener('mouseleave', hide);
+    }
+
     function renderChart(element, rates, labels, suffix, colorA, colorB) {
         if (!element) {
             return;
@@ -375,9 +624,24 @@
         var plotW = W - pad.left - pad.right;
         var plotH = H - pad.top - pad.bottom;
         var baseline = pad.top + plotH;
-        var maxRate = Math.max.apply(null, rates);
-        var scale = niceScale(maxRate);
         var count = rates.length;
+
+        function finite(value) {
+            return value !== null && value !== undefined && isFinite(value);
+        }
+
+        var values = [];
+        rates.forEach(function (value) {
+            if (finite(value)) {
+                values.push(Number(value));
+            }
+        });
+        if (!values.length || count < 2) {
+            element.innerHTML = '<div class="chart-empty">该时间范围没有采集数据</div>';
+            return;
+        }
+        var maxRate = Math.max.apply(null, values);
+        var scale = niceScale(maxRate);
 
         function px(index) {
             return pad.left + index * plotW / (count - 1);
@@ -387,13 +651,20 @@
             return pad.top + (1 - value / scale.maxY) * plotH;
         }
 
-        var points = rates.map(function (value, index) {
-            return { x: px(index), y: py(value) };
-        });
-        var line = smoothPath(points);
-        var area = line
-            + ' L ' + points[count - 1].x.toFixed(2) + ' ' + baseline
-            + ' L ' + points[0].x.toFixed(2) + ' ' + baseline + ' Z';
+        // P8：null 表示该分钟没有数据，按连续段分别画线，缺口处不直连
+        var segments = [];
+        var current = [];
+        for (var i = 0; i < count; i++) {
+            if (finite(rates[i])) {
+                current.push({ x: px(i), y: py(Number(rates[i])) });
+            } else if (current.length) {
+                segments.push(current);
+                current = [];
+            }
+        }
+        if (current.length) {
+            segments.push(current);
+        }
 
         var svg = [];
         svg.push('<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="速率曲线">');
@@ -415,7 +686,7 @@
                 + '" stroke="var(--jb-chart-grid)" stroke-width="1" stroke-dasharray="3 5"/>');
             svg.push('<text x="' + (pad.left - 12) + '" y="' + (gridY + 4)
                 + '" text-anchor="end" font-size="10.5" fill="var(--jb-text-3)" font-family="var(--jb-mono)">'
-                + Math.round(value) + '</text>');
+                + (scale.step < 1 ? trimZeros(value) : Math.round(value)) + '</text>');
         }
 
         var labelStep = Math.max(1, Math.ceil(count / 6));
@@ -430,38 +701,60 @@
                 + labels[count - 1] + '</text>');
         }
 
-        svg.push('<path d="' + area + '" fill="url(#area-' + suffix + ')"/>');
-        svg.push('<path d="' + line + '" fill="none" stroke="url(#line-' + suffix + ')" stroke-width="2.4"'
-            + ' stroke-linecap="round" stroke-linejoin="round"/>');
+        if (segments.length === 1 && segments[0].length > 1) {
+            var only = segments[0];
+            var areaLine = smoothPath(only);
+            var area = areaLine
+                + ' L ' + only[only.length - 1].x.toFixed(2) + ' ' + baseline
+                + ' L ' + only[0].x.toFixed(2) + ' ' + baseline + ' Z';
+            svg.push('<path d="' + area + '" fill="url(#area-' + suffix + ')"/>');
+        }
+        segments.forEach(function (segment) {
+            if (segment.length === 1) {
+                svg.push('<circle cx="' + segment[0].x.toFixed(2) + '" cy="' + segment[0].y.toFixed(2)
+                    + '" r="3" fill="' + colorA + '"/>');
+            } else {
+                svg.push('<path d="' + smoothPath(segment) + '" fill="none" stroke="url(#line-' + suffix + ')"'
+                    + ' stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>');
+            }
+        });
 
-        var peakIndex = rates.indexOf(maxRate);
-        var peakX = px(peakIndex);
-        var peakY = py(maxRate);
-        svg.push('<line x1="' + peakX + '" y1="' + (peakY + 10) + '" x2="' + peakX + '" y2="' + baseline
-            + '" stroke="' + colorA + '" stroke-width="1" stroke-dasharray="3 4" opacity="0.45"/>');
-        svg.push('<circle cx="' + peakX + '" cy="' + peakY + '" r="4.4" fill="var(--jb-panel)"'
-            + ' stroke="' + colorA + '" stroke-width="2.4"/>');
+        var lastIndex = 0;
+        for (var index = 0; index < count; index++) {
+            if (finite(rates[index])) {
+                lastIndex = index;
+            }
+        }
 
-        var tipW = 132;
-        var tipH = 40;
-        var tipX = Math.min(Math.max(peakX - tipW / 2, pad.left), W - pad.right - tipW);
-        var tipY = Math.max(4, peakY - tipH - 14);
-        svg.push('<rect x="' + tipX + '" y="' + tipY + '" width="' + tipW + '" height="' + tipH
-            + '" rx="8" fill="var(--jb-panel)" stroke="var(--jb-line)"/>');
-        svg.push('<text x="' + (tipX + 12) + '" y="' + (tipY + 16)
-            + '" font-size="10.5" fill="var(--jb-text-3)" font-family="var(--jb-mono)">' + labels[peakIndex] + '</text>');
-        svg.push('<text x="' + (tipX + 12) + '" y="' + (tipY + 31)
-            + '" font-size="12" fill="var(--jb-text)" font-family="var(--jb-mono)" font-weight="600">'
-            + fmt1(maxRate) + ' <tspan font-size="10" fill="var(--jb-text-3)" font-weight="400">条/秒</tspan></text>');
+        // 悬停层：默认隐藏，鼠标进入绘图区后显示对应分钟的圆点与速率
+        svg.push('<g class="chart-hover" pointer-events="none" visibility="hidden" opacity="0">');
+        svg.push('<line class="hv-line" x1="0" y1="0" x2="0" y2="0" stroke="' + colorA
+            + '" stroke-width="1.2" stroke-dasharray="4 4" opacity="0.75"/>');
+        svg.push('<circle class="hv-dot" cx="0" cy="0" r="4.6" fill="var(--jb-panel)" stroke="' + colorA
+            + '" stroke-width="2.4"/>');
+        svg.push('<g class="hv-tip">');
+        svg.push('<rect class="hv-tip-bg" x="0" y="0" width="132" height="42" rx="8"'
+            + ' fill="var(--jb-panel)" stroke="var(--jb-line)"/>');
+        svg.push('<text class="hv-time" x="12" y="17" font-size="10.5" fill="var(--jb-text-3)"'
+            + ' font-family="var(--jb-mono)"></text>');
+        svg.push('<text class="hv-val" x="12" y="33" font-size="12" fill="var(--jb-text)"'
+            + ' font-family="var(--jb-mono)" font-weight="600"></text>');
+        svg.push('</g></g>');
+        svg.push('<rect class="hv-hit" x="' + pad.left + '" y="' + pad.top + '" width="' + plotW
+            + '" height="' + plotH + '" fill="transparent" style="cursor:crosshair"/>');
 
-        var lastX = points[count - 1].x;
-        var lastY = points[count - 1].y;
+        var lastX = px(lastIndex);
+        var lastY = py(Number(rates[lastIndex]));
         svg.push('<circle cx="' + lastX + '" cy="' + lastY + '" r="7" fill="' + colorA + '" opacity="0.16"/>');
         svg.push('<circle cx="' + lastX + '" cy="' + lastY + '" r="3.4" fill="' + colorA + '"'
             + ' stroke="var(--jb-panel)" stroke-width="1.6"/>');
 
         svg.push('</svg>');
         element.innerHTML = svg.join('');
+        bindChartHover(element, {
+            W: W, pad: pad, plotW: plotW, plotH: plotH, count: count,
+            rates: rates, labels: labels, px: px, py: py
+        });
     }
 
     /* ================= KPI ================= */
@@ -496,9 +789,19 @@
         var range = RANGES[rangeKey];
         var share = topic ? topic.share : 1;
         var win = apiWindow || buildWindow(range, share, nodeKey, topic ? topic.key : null);
-        var rateNow = apiKpis ? apiKpis.produceRate : win.produce[win.produce.length - 1] / win.stepSec;
-        var rateMean = win.produceSum / (range.minutes * 60);
-        var ratePeak = Math.max.apply(null, win.produce.map(function (value) { return value / win.stepSec; }));
+        function finiteRate(value) {
+            return value !== null && value !== undefined && isFinite(value) ? Number(value) / win.stepSec : null;
+        }
+        var rateSeries = win.produce.map(finiteRate);
+        var rateValues = rateSeries.filter(function (value) { return value !== null; });
+        var lastRate = rateValues.length ? rateValues[rateValues.length - 1] : 0;
+        var peakRate = rateValues.length ? Math.max.apply(null, rateValues) : 0;
+        // 口径统一：主值用窗口均速，副文案保留当前与峰值
+        var rateNow = apiKpis && typeof apiKpis.produceRateNow === 'number'
+            ? apiKpis.produceRateNow : lastRate;
+        var rateMean = apiKpis && typeof apiKpis.produceRateAvg === 'number'
+            ? apiKpis.produceRateAvg : (win.produceSum / (range.minutes * 60));
+        var ratePeak = peakRate;
         var fail = apiKpis
             ? apiKpis.failed
             : (topic
@@ -508,6 +811,16 @@
         var deltaHtml;
         if (win.start === 0) {
             deltaHtml = '00:00 起累计 · ' + range.minutes + ' 分钟';
+        } else if (apiKpis) {
+            if (apiKpis.prevHasData && Number(apiKpis.prevProduced) > 0) {
+                var apiPrev = Number(apiKpis.prevProduced);
+                var apiPct = (win.produceSum - apiPrev) / apiPrev * 100;
+                var apiCls = apiPct >= 0 ? 'up' : 'down';
+                deltaHtml = '<span class="' + apiCls + '">' + (apiPct >= 0 ? '+' : '') + apiPct.toFixed(1)
+                    + '%</span> 较上一窗口（' + fmt(apiPrev) + ' 条）';
+            } else {
+                deltaHtml = '上一窗口无数据';
+            }
         } else {
             var prev = windowSum(share, win.start, range.minutes, produceFactor(nodeKey));
             var pct = prev > 0 ? (win.produceSum - prev) / prev * 100 : 0;
@@ -515,26 +828,27 @@
             deltaHtml = '<span class="' + cls + '">' + (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%</span> 较上一窗口';
         }
 
+        var demoNode = nodeKey === 'node-1' || nodeKey === 'node-2';
         var cards = [
             kpiCard('up', '生产成功（' + range.label + '）',
                 fmt(win.produceSum) + '<span class="unit">条</span>', deltaHtml),
             kpiCard('down', '消费成功（' + range.label + '）',
                 fmt(win.consumeSum) + '<span class="unit">条</span>',
                 topic
-                    ? (nodeKey === 'all'
+                    ? (nodeKey === 'all' || !demoNode
                         ? '落后生产 <span class="warn">' + fmt(win.produceSum - win.consumeSum) + '</span> 条'
                         : '占全局 <b>' + (consumeShare(topic.key, nodeKey) * 100).toFixed(1) + '%</b> · 消费 '
                             + fmt(win.consumeSum) + ' 条')
-                    : (nodeKey === 'all'
+                    : (nodeKey === 'all' || !demoNode
                         ? '落后生产 <span class="warn">' + fmt(win.produceSum - win.consumeSum) + '</span> 条'
                         : '占全部节点 <b>' + (aggregateConsumeShare(nodeKey) * 100).toFixed(1) + '%</b>')),
-            kpiCard('activity', '当前生产速率',
-                fmt1(rateNow) + '<span class="unit">条/秒</span>',
-                '均值 <b>' + fmt1(rateMean) + '</b> · 峰值 <b>' + fmt1(ratePeak) + '</b>', true)
+            kpiCard('activity', '生产速率（窗口均速）',
+                fmt1(rateMean) + '<span class="unit">条/秒</span>',
+                '当前 <b>' + fmt1(rateNow) + '</b> · 峰值 <b>' + fmt1(ratePeak) + '</b>', true)
         ];
 
         if (topic) {
-            if (nodeKey === 'all') {
+            if (nodeKey === 'all' || !demoNode) {
                 cards.push(kpiCard('delay', '消费延迟',
                     fmt(win.produceSum - win.consumeSum) + '<span class="unit">条</span>',
                     '失败 <span class="' + (fail ? 'warn' : 'ok') + '">' + fail + '</span> 条 · 窗口生产-消费'));
@@ -544,9 +858,26 @@
                     '消费 <b>' + fmt(win.consumeSum) + '</b> 条 · 不推断分区归属'));
             }
         } else {
-            cards.push(kpiCard('panel', '采集状态',
-                '<span class="ok">正常</span>',
-                '3 个目录监听中 · 延迟 <span class="warn">16 秒</span>'));
+            var src = SOURCE_SUMMARY;
+            var srcValue;
+            var srcSub;
+            if (!API_MODE) {
+                srcValue = '<span class="ok">正常</span>';
+                srcSub = '4 个目录监听中 · 延迟 <span class="warn">16 秒</span>';
+            } else if (!src || !Number(src.total)) {
+                srcValue = '<span class="off">未配置</span>';
+                srcSub = '还没有监控目录，去「采集配置」添加';
+            } else if (Number(src.error)) {
+                srcValue = '<span class="warn">' + Number(src.error) + ' 个异常</span>';
+                srcSub = Number(src.active) + ' / ' + Number(src.total) + ' 个目录监听中';
+            } else {
+                var delay = Number(src.delaySeconds);
+                srcValue = '<span class="ok">正常</span>';
+                srcSub = Number(src.active) + ' 个目录监听中 · 延迟 '
+                    + (delay < 0 ? '<span class="off">—</span>'
+                        : '<span class="' + (delay > 180 ? 'warn' : 'ok') + '">' + delayText(delay) + '</span>');
+            }
+            cards.push(kpiCard('panel', '采集状态', srcValue, srcSub));
         }
 
         container.innerHTML = cards.join('');
@@ -570,13 +901,18 @@
         if (!scope) {
             return;
         }
-        var current = rates[rates.length - 1];
-        var mean = rates.reduce(function (a, b) { return a + b; }, 0) / rates.length;
-        var peak = Math.max.apply(null, rates);
-        var map = { current: current, mean: mean, peak: peak };
+        var values = rates.filter(function (value) {
+            return value !== null && value !== undefined && isFinite(value);
+        });
+        var map = { current: null, mean: null, peak: null };
+        if (values.length) {
+            map.current = values[values.length - 1];
+            map.mean = values.reduce(function (a, b) { return a + b; }, 0) / values.length;
+            map.peak = Math.max.apply(null, values);
+        }
         Array.prototype.forEach.call(scope.querySelectorAll('[data-stat]'), function (el) {
             var value = map[el.getAttribute('data-stat')];
-            el.textContent = fmt1(value);
+            el.textContent = value === null ? '—' : fmt1(value);
         });
     }
 
@@ -611,30 +947,122 @@
     }
 
     /* ================= 概览 ================= */
-    function renderOverview() {
+    var overviewFailOnly = false;
+
+    function applyOverviewFailFilter() {
+        var rows = document.querySelectorAll('#topic-body tr[data-fail]');
+        Array.prototype.forEach.call(rows, function (row) {
+            var fail = Number(row.getAttribute('data-fail')) || 0;
+            row.hidden = overviewFailOnly && fail <= 0;
+        });
+    }
+
+    function renderDelayBanner(api) {
+        var el = document.getElementById('data-delay-banner');
+        if (!el) {
+            return;
+        }
+        var last = api && api.kpis ? Number(api.kpis.lastIngestAt || 0) : 0;
+        if (!API_MODE || !last) {
+            el.hidden = true;
+            return;
+        }
+        var minutes = Math.floor((Date.now() - last) / 60000);
+        if (minutes < 3) {
+            el.hidden = true;
+            return;
+        }
+        var level = minutes >= 15 ? ' danger' : '';
+        el.className = 'data-delay-banner' + level;
+        el.innerHTML = '<b>数据延迟 ' + minutes + ' 分钟</b>'
+            + '<span>最新入库 ' + clockFromEpoch(last) + '。超过 15 分钟请检查采集目录、扫描线程与文件是否仍在追加。</span>';
+        el.hidden = false;
+    }
+
+    /* 监控页统一加载/错误态：接口模式下绝不回退到演示数据 */
+    function renderApiPlaceholder(kind, stateId, key, retry) {
+        var el = document.getElementById(stateId);
+        if (!el) {
+            return;
+        }
+        var loading = !!API_PENDING[key];
+        var error = API_ERROR[key];
+        el.className = 'api-state' + (!loading && error ? ' is-error' : '');
+        if (loading) {
+            el.innerHTML = '<strong>正在加载</strong><span class="detail">正在读取 '
+                + (kind === 'topic' ? 'Topic 明细' : '监控概览') + '…</span>';
+        } else {
+            el.innerHTML = '<strong>数据加载失败</strong><span class="detail">'
+                + esc(error || '接口未返回数据') + '</span><button class="btn ghost sm" type="button">重试</button>';
+            var button = el.querySelector('button');
+            if (button) {
+                button.addEventListener('click', retry);
+            }
+        }
+        el.hidden = false;
+        if (kind === 'overview') {
+            document.getElementById('kpis-overview').innerHTML = '';
+            document.getElementById('topic-body').innerHTML = '<tr><td colspan="8" class="muted">'
+                + (loading ? '数据加载中…' : '数据加载失败') + '</td></tr>';
+            document.getElementById('chart').innerHTML = '';
+            ['overview-topic-count', 'overview-total-count'].forEach(function (id) {
+                var count = document.getElementById(id);
+                if (count) {
+                    count.textContent = '—';
+                }
+            });
+            Array.prototype.forEach.call(viewOverview.querySelectorAll('[data-total]'), function (el) {
+                el.textContent = '—';
+            });
+        } else {
+            document.getElementById('kpis-topic').innerHTML = '';
+            document.getElementById('topic-rows').innerHTML = '<tr><td colspan="9" class="muted">'
+                + (loading ? '数据加载中…' : '数据加载失败') + '</td></tr>';
+            document.getElementById('chart-topic').innerHTML = '';
+        }
+    }
+
+    function clearApiPlaceholder(stateId) {
+        var el = document.getElementById(stateId);
+        if (el) {
+            el.hidden = true;
+            el.innerHTML = '';
+        }
+    }
+
+    function renderOverview(force) {
         var range = RANGES[rangeKey];
         var api = loadOverviewApi(function () {
             renderOverview();
-        });
+        }, force);
+        if (API_MODE && !api) {
+            renderApiPlaceholder('overview', 'state-overview', rangeKey + '|' + nodeKey, function () {
+                renderOverview(true);
+            });
+            return;
+        }
+        clearApiPlaceholder('state-overview');
         var win = api ? windowFromApi(api) : buildWindow(range, 1, nodeKey, null);
         var rates = (seriesMode === 'produce' ? win.produce : win.consume).map(function (value) {
-            return value / win.stepSec;
+            return value === null || value === undefined ? null : value / win.stepSec;
         });
         var colors = seriesColors();
 
         renderKpis(document.getElementById('kpis-overview'), null, api ? api.kpis : null, win);
+        renderDelayBanner(api);
+        renderHeroTime(api);
         renderChart(chartEl, rates, win.labels, 'overview', colors[0], colors[1]);
         setStats(viewOverview, rates);
 
         var hint = document.getElementById('window-hint');
         if (hint) {
             hint.textContent = '统计窗口 ' + clockAt(win.start) + ' – ' + clockAt(DAY_END)
-                + ' · ' + win.produce.length + ' 个采样点 · ' + NODES[nodeKey].label;
+                + ' · ' + pointCount(win) + ' 个采样点 · ' + NODES[nodeKey].label;
         }
         var note = document.getElementById('note-overview');
         if (note) {
-            note.innerHTML = '数据源：<b>' + DATA_SOURCE + '</b> · 视角 <b>' + NODES[nodeKey].label
-                + '</b> · 入库时间 ' + (api && api.kpis.lastIngestAt ? clockFromEpoch(api.kpis.lastIngestAt) : '14:31:56');
+            note.innerHTML = '数据源：<b>' + esc(DATA_SOURCE) + '</b> · 视角 <b>' + esc(NODES[nodeKey].label)
+                + '</b> · 入库时间 ' + (api && api.kpis.lastIngestAt ? clockSeconds(api.kpis.lastIngestAt) : '—');
         }
         var chartHint = document.getElementById('chart-hint-overview');
         if (chartHint) {
@@ -656,16 +1084,24 @@
                 var consume = Math.round(allWin.consumeSum * topic.share * consumeShare(topic.key, nodeKey));
                 var fail = Math.round(topic.failDay * range.minutes / DAY_END * consumeShare(topic.key, nodeKey));
                 return renderTopicRow(topic.key, topic.parts, produce, consume,
-                    produce / (range.minutes * 60), consume / (range.minutes * 60), fail, '14:34:02');
+                    produce / (range.minutes * 60), consume / (range.minutes * 60), fail, '—');
             });
         }
         body.innerHTML = rows.join('');
+        var topicCount = api ? (api.topics || []).length : TOPICS.length;
+        ['overview-topic-count', 'overview-total-count'].forEach(function (id) {
+            var count = document.getElementById(id);
+            if (count) {
+                count.textContent = String(topicCount);
+            }
+        });
+        applyOverviewFailFilter();
 
         var totals = api ? {
             produce: fmt(api.kpis.produced),
             consume: fmt(api.kpis.consumed),
-            prate: fmt1(api.kpis.produceRate),
-            crate: fmt1(api.kpis.consumeRate),
+            prate: fmt1(typeof api.kpis.produceRateAvg === 'number' ? api.kpis.produceRateAvg : api.kpis.produceRate),
+            crate: fmt1(typeof api.kpis.consumeRateAvg === 'number' ? api.kpis.consumeRateAvg : api.kpis.consumeRate),
             fail: String(api.kpis.failed)
         } : {
             produce: fmt(win.produceSum),
@@ -676,7 +1112,9 @@
         };
         Array.prototype.forEach.call(viewOverview.querySelectorAll('[data-total]'), function (el) {
             var key = el.getAttribute('data-total');
-            if (key !== 'time') {
+            if (key === 'time') {
+                el.textContent = api && api.kpis.lastIngestAt ? clockSeconds(api.kpis.lastIngestAt) : '—';
+            } else {
                 el.textContent = totals[key];
             }
         });
@@ -690,13 +1128,30 @@
         return clockAt(minuteOfDay(time));
     }
 
+    function clockSeconds(time) {
+        var date = new Date(Number(time));
+        function pad(value) {
+            return value < 10 ? '0' + value : String(value);
+        }
+        return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+    }
+
+    function renderHeroTime(api) {
+        var el = document.getElementById('hero-last-update');
+        if (!el) {
+            return;
+        }
+        el.textContent = api && api.kpis && api.kpis.lastIngestAt ? clockSeconds(api.kpis.lastIngestAt) : '—';
+    }
+
     function renderTopicRow(name, parts, produce, consume, produceRate, consumeRate, fail, updated) {
-        return '<tr>'
+        var safe = esc(name);
+        return '<tr data-fail="' + (Number(fail) || 0) + '">'
             + '<td><div class="topic">'
-            + '<span class="topic-ico">' + initials(name) + '</span>'
+            + '<span class="topic-ico">' + esc(initials(name)) + '</span>'
             + '<a class="topic-name" href="?theme=' + (document.documentElement.getAttribute('data-theme') || 'dark')
-            + '&topic=' + name + '" data-topic="' + name + '">' + name + '</a>'
-            + '<span class="topic-tag">' + parts + ' 分区</span>'
+            + '&topic=' + encodeURIComponent(name) + '" data-topic="' + safe + '">' + safe + '</a>'
+            + '<span class="topic-tag">' + (parts > 0 ? parts + ' 分区' : '分区未上报') + '</span>'
             + '</div></td>'
             + '<td class="num">' + fmt(produce) + '</td>'
             + '<td class="num muted">' + fmt(consume) + '</td>'
@@ -714,13 +1169,24 @@
         if (!track) {
             return;
         }
+        /* 节点分布条只对内置示例节点有分区级拆分数据；业务文件源按节点汇总，用下拉切换即可 */
+        var bar = track.parentNode;
+        var demoNodes = !!(NODES['node-1'] && NODES['node-2']);
+        var demoBar = demoNodes && (nodeKey === 'all' || nodeKey === 'node-1' || nodeKey === 'node-2');
+        if (bar) {
+            bar.style.display = demoBar ? '' : 'none';
+        }
+        if (!demoBar) {
+            track.innerHTML = '';
+            return;
+        }
         track.innerHTML = ['node-1', 'node-2'].map(function (key) {
             var pct = consumeShare(topic.key, key) * 100;
             var count = buildWindow(range, topic.share, key, topic.key).consumeSum;
             return '<button class="node-seg ' + (key === 'node-1' ? 'n1' : 'n2')
                 + (nodeKey === key ? ' is-active' : '') + '" type="button" data-node="' + key + '"'
                 + ' style="flex:' + pct + '">'
-                + '<span class="node-seg-name">' + key + ' · ' + NODES[key].host + '</span>'
+                + '<span class="node-seg-name">' + key + ' · ' + esc(NODES[key].host) + '</span>'
                 + '<span class="node-seg-stat"><b>' + pct.toFixed(1) + '%</b> · ' + fmt(count) + ' 条</span>'
                 + '</button>';
         }).join('');
@@ -730,22 +1196,30 @@
         });
     }
 
-    function renderTopic() {
+    function renderTopic(force) {
         var range = RANGES[rangeKey];
         var topic = topicMeta();
         var api = loadTopicApi(topic.key, function () {
             renderTopic();
-        });
+        }, force);
+        if (API_MODE && !api) {
+            renderApiPlaceholder('topic', 'state-topic',
+                'topic|' + topic.key + '|' + rangeKey + '|' + nodeKey, function () {
+                    renderTopic(true);
+                });
+            return;
+        }
+        clearApiPlaceholder('state-topic');
         var win = api ? windowFromApi(api) : buildWindow(range, topic.share, nodeKey, topic.key);
         var rates = (seriesMode === 'produce' ? win.produce : win.consume).map(function (value) {
-            return value / win.stepSec;
+            return value === null || value === undefined ? null : value / win.stepSec;
         });
         var colors = seriesColors();
 
         document.getElementById('crumb-topic').textContent = topic.key;
         document.getElementById('topic-name').textContent = topic.key;
         document.getElementById('topic-avatar').textContent = initials(topic.key);
-        document.getElementById('topic-parts').textContent = topic.parts + ' 分区';
+        document.getElementById('topic-parts').textContent = topic.parts > 0 ? topic.parts + ' 分区' : '分区未上报';
 
         var fail = api ? api.kpis.failed : Math.round(topic.failDay * range.minutes / DAY_END * consumeShare(topic.key, nodeKey));
         var state = document.getElementById('topic-state');
@@ -756,6 +1230,8 @@
             + ' · 页面激活时每 60 秒刷新';
 
         renderKpis(document.getElementById('kpis-topic'), topic, api ? api.kpis : null, win);
+        renderDelayBanner(api);
+        renderHeroTime(api);
         renderChart(chartTopicEl, rates, win.labels, 'topic', colors[0], colors[1]);
         setStats(viewTopic, rates);
         renderNodeBar(range, topic);
@@ -763,7 +1239,7 @@
         var hint = document.getElementById('window-hint-topic');
         if (hint) {
             hint.textContent = '统计窗口 ' + clockAt(win.start) + ' – ' + clockAt(DAY_END)
-                + ' · ' + win.produce.length + ' 个采样点';
+                + ' · ' + pointCount(win) + ' 个采样点';
         }
         var chartHint = document.getElementById('chart-hint-topic');
         if (chartHint) {
@@ -771,44 +1247,80 @@
         }
         var note = document.getElementById('note-topic');
         if (note) {
-            note.innerHTML = '数据源：' + DATA_SOURCE + ' · 已按 Topic 过滤 · 视角 <b>' + NODES[nodeKey].label + '</b>';
+            note.innerHTML = '数据源：' + esc(DATA_SOURCE) + ' · 已按 Topic 过滤 · 视角 <b>' + esc(NODES[nodeKey].label) + '</b>';
         }
 
-        /* 每分钟明细：最近 12 个采样点 */
+        /* 每分钟明细：窗口内全部有数据的分钟，滚动查看；累计列为窗口内自起点起的累计值 */
         var rows = [];
-        var firstIndex = Math.max(0, win.produce.length - 12);
-        var backlog = 0;
-        for (var i = 0; i < firstIndex; i++) {
-            backlog += win.produce[i] - win.consume[i];
+        var realNode = nodeKey === 'all' || nodeKey !== 'node-1' && nodeKey !== 'node-2';
+        var validIndexes = [];
+        for (var probe = 0; probe < win.produce.length; probe++) {
+            if (win.produce[probe] !== null && win.produce[probe] !== undefined) {
+                validIndexes.push(probe);
+            }
         }
-        for (var index = firstIndex; index < win.produce.length; index++) {
-            var produce = win.produce[index] || 0;
-            var consume = win.consume[index] || 0;
-            backlog += produce - consume;
-            var minuteFail = 0;
-            var lastCell = nodeKey === 'all'
-                ? '<td class="num muted">' + fmt(Math.max(backlog, 0)) + '</td>'
+        var runningProduce = 0;
+        var runningConsume = 0;
+        var cumulative = {};
+        validIndexes.forEach(function (index) {
+            runningProduce += Number(win.produce[index]) || 0;
+            runningConsume += win.consume[index] === null || win.consume[index] === undefined
+                ? 0 : Number(win.consume[index]);
+            cumulative[index] = { produce: runningProduce, consume: runningConsume };
+        });
+        var latestCumulativeProduce = 0;
+        var latestCumulativeConsume = 0;
+        validIndexes.forEach(function (index) {
+            var p = win.produceTotal && win.produceTotal[index] !== null && win.produceTotal[index] !== undefined
+                ? Number(win.produceTotal[index]) : cumulative[index].produce;
+            var c = win.consumeTotal && win.consumeTotal[index] !== null && win.consumeTotal[index] !== undefined
+                ? Number(win.consumeTotal[index]) : cumulative[index].consume;
+            latestCumulativeProduce = p;
+            latestCumulativeConsume = c;
+        });
+        validIndexes.slice().reverse().forEach(function (index) {
+            var produce = Number(win.produce[index]) || 0;
+            var consume = win.consume[index] === null || win.consume[index] === undefined
+                ? 0 : Number(win.consume[index]);
+            var cumProduce = win.produceTotal && win.produceTotal[index] !== null && win.produceTotal[index] !== undefined
+                ? Number(win.produceTotal[index]) : cumulative[index].produce;
+            var cumConsume = win.consumeTotal && win.consumeTotal[index] !== null && win.consumeTotal[index] !== undefined
+                ? Number(win.consumeTotal[index]) : cumulative[index].consume;
+            var seconds = win.interval ? (Number(win.interval[index]) || 60) : (win.stepSec || 60);
+            var minuteFail = win.failed && win.failed[index] !== null && win.failed[index] !== undefined
+                ? Number(win.failed[index]) : 0;
+            var lastCell = realNode
+                ? '<td class="num muted">' + fmt(produce - consume) + '</td>'
                 : '<td class="num muted">' + (consumeShare(topic.key, nodeKey) * 100).toFixed(1) + '%</td>';
             rows.push('<tr>'
                 + '<td class="updated">' + win.labels[index] + '</td>'
                 + '<td class="num">' + fmt(produce) + '</td>'
                 + '<td class="num muted">' + fmt(consume) + '</td>'
-                + '<td class="rate">' + fmt1(produce / 60) + '<i>条/s</i></td>'
-                + '<td class="rate"><span class="num muted">' + fmt1(consume / 60) + '</span><i>条/s</i></td>'
+                + '<td class="num cum">' + fmt(cumProduce) + '</td>'
+                + '<td class="num cum muted">' + fmt(cumConsume) + '</td>'
+                + '<td class="rate">' + fmt1(produce / seconds) + '<i>条/s</i></td>'
+                + '<td class="rate"><span class="num muted">' + fmt1(consume / seconds) + '</span><i>条/s</i></td>'
                 + '<td class="fail' + (minuteFail ? ' has' : '') + '">' + (minuteFail || '—') + '</td>'
                 + lastCell
                 + '</tr>');
-        }
-        document.getElementById('topic-rows').innerHTML = rows.join('');
+        });
+        document.getElementById('topic-rows').innerHTML = rows.length
+            ? rows.join('')
+            : '<tr><td colspan="9" class="empty-cell">窗口内暂无分钟明细数据</td></tr>';
         document.getElementById('minute-count').textContent = String(rows.length);
-        document.getElementById('minute-pager').textContent = '1 / ' + Math.max(1, Math.ceil(win.produce.length / 12));
-        document.getElementById('topic-extra-head').textContent = nodeKey === 'all' ? '消费延迟' : '消费占比';
+        document.getElementById('minute-pager').textContent = '共 ' + validIndexes.length + ' 分钟 · 全部';
+        document.getElementById('topic-extra-head').textContent =
+            realNode ? '消费延迟（分钟）' : '消费占比';
 
         var totals = {
             produce: fmt(win.produceSum),
             consume: fmt(win.consumeSum),
-            prate: fmt1(win.produceSum / (range.minutes * 60)),
-            crate: fmt1(win.consumeSum / (range.minutes * 60)),
+            produceTotal: rows.length ? fmt(latestCumulativeProduce) : '—',
+            consumeTotal: rows.length ? fmt(latestCumulativeConsume) : '—',
+            prate: fmt1(api && typeof api.kpis.produceRateAvg === 'number'
+                ? api.kpis.produceRateAvg : win.produceSum / (range.minutes * 60)),
+            crate: fmt1(api && typeof api.kpis.consumeRateAvg === 'number'
+                ? api.kpis.consumeRateAvg : win.consumeSum / (range.minutes * 60)),
             fail: String(fail)
         };
         Array.prototype.forEach.call(viewTopic.querySelectorAll('[data-topic-total]'), function (el) {
@@ -904,7 +1416,7 @@
     var consumptionGroupKey = params.get('cgroup') || '';
     var consumptionPartitionKey = params.get('cpartition') || 'all';
     var consumptionRangeStart = params.get('cstart') || '00:00:00';
-    var consumptionRangeEnd = params.get('cend') || '14:34:00';
+    var consumptionRangeEnd = params.get('cend') || '23:59:59';
     var consumptionShowAll = params.get('call') === '1';
 
     function currentCluster() {
@@ -922,13 +1434,13 @@
         var list = document.getElementById('cluster-list');
         list.innerHTML = CLUSTERS.map(function (cluster) {
             return '<button class="cluster-item' + (cluster.key === clusterKey ? ' is-active' : '')
-                + '" type="button" data-cluster="' + cluster.key + '">'
+                + '" type="button" data-cluster="' + esc(cluster.key) + '">'
                 + '<span class="cluster-dot' + (cluster.status === '告警' ? ' warn' : '') + '"></span>'
                 + '<span class="cluster-text">'
-                + '<span class="cluster-item-name">' + cluster.name
-                + '<em class="cluster-env">' + cluster.env + '</em></span>'
+                + '<span class="cluster-item-name">' + esc(cluster.name)
+                + '<em class="cluster-env">' + esc(cluster.env) + '</em></span>'
                 + '<span class="cluster-item-meta">' + cluster.brokers.length + ' brokers · '
-                + cluster.bootstrap.split(',')[0] + '</span>'
+                + esc(cluster.bootstrap.split(',')[0]) + '</span>'
                 + '</span></button>';
         }).join('');
     }
@@ -954,8 +1466,8 @@
             var isController = broker.id === cluster.controller;
             return '<tr>'
                 + '<td class="mono"><b>broker-' + broker.id + '</b></td>'
-                + '<td class="mono muted">' + broker.host + ':' + (broker.port || 9092) + '</td>'
-                + '<td class="muted">' + broker.rack + '</td>'
+                + '<td class="mono muted">' + esc(broker.host) + ':' + (broker.port || 9092) + '</td>'
+                + '<td class="muted">' + esc(broker.rack) + '</td>'
                 + '<td>' + (isController ? '<span class="role-pill">Controller</span>' : '<span class="muted">Follower</span>') + '</td>'
                 + '<td class="num">' + fmt(broker.leaders) + '</td>'
                 + '<td class="num muted">' + fmt(broker.replicas) + '</td>'
@@ -975,7 +1487,7 @@
         }).join('');
 
         var warning = cluster.snapshotError
-            ? '<div class="admin-alert"><b>部分数据不可用</b><span>' + cluster.snapshotError
+            ? '<div class="admin-alert"><b>部分数据不可用</b><span>' + esc(cluster.snapshotError)
                 + '</span><span class="hint">Topic 与 Broker 元数据仍可正常查看；请检查 Broker 的 advertised.listeners 是否可被本机访问。</span></div>'
             : '';
 
@@ -1001,10 +1513,10 @@
             + '<tbody>' + brokerRows + '</tbody></table></div></article>'
             + '<div class="admin-grid">'
             + '<article class="card panel-pad"><h3>集群信息</h3><dl class="kv admin-kv">'
-            + '<div><dt>Cluster ID</dt><dd class="mono">' + cluster.clusterId + '</dd></div>'
-            + '<div><dt>Kafka 版本</dt><dd>' + cluster.version + '</dd></div>'
-            + '<div><dt>Controller</dt><dd>broker-' + cluster.controller + '</dd></div>'
-            + '<div><dt>安全协议</dt><dd>' + cluster.security + '</dd></div>'
+            + '<div><dt>Cluster ID</dt><dd class="mono">' + esc(cluster.clusterId) + '</dd></div>'
+            + '<div><dt>Kafka 版本</dt><dd>' + esc(cluster.version) + '</dd></div>'
+            + '<div><dt>Controller</dt><dd>broker-' + esc(cluster.controller) + '</dd></div>'
+            + '<div><dt>安全协议</dt><dd>' + esc(cluster.security) + '</dd></div>'
             + '<div><dt>分区总数</dt><dd>' + fmt(cluster.partitionTotal) + '</dd></div>'
             + '<div><dt>默认副本数</dt><dd>' + cluster.rf + '</dd></div>'
             + '</dl></article>'
@@ -1015,29 +1527,49 @@
     function renderAdminTopics() {
         var cluster = currentCluster();
         var topics = expandTopics(cluster);
-        var loading = cluster.live && !cluster._topicsLoaded;
-        var rows = loading
-            ? '<tr><td colspan="8" class="muted">正在通过 AdminClient 读取 Topic 列表…</td></tr>'
-            : topics.map(function (topic) {
-            var status = topicStatus(topic, cluster);
-            return '<tr data-topic="' + topic.name + '" data-status="' + status + '">'
-                + '<td><div class="topic-cell"><span class="topic-ico sm">' + initials(topic.name) + '</span>'
-                + '<span class="mono">' + topic.name + '</span>'
-                + (topic.internal ? '<span class="tag node">内部</span>' : '') + '</div></td>'
-                + '<td class="num">' + topic.partitions + '</td>'
-                + '<td class="num muted">' + topic.rf + '</td>'
-                + '<td class="muted">' + topic.retention + '</td>'
-                + '<td class="num muted">' + topic.size + '</td>'
-                + '<td><span class="policy">' + topic.policy + '</span></td>'
-                + '<td><span class="state' + (status === '正常' ? '' : ' warn') + '">' + status + '</span></td>'
-                + '<td class="row-arrow">›</td>'
-                + '</tr>';
-        }).join('');
+        var panel = document.getElementById('admin-panel-topics');
+        // 60 秒刷新会整块重写面板，先把搜索词、筛选态、滚动位置收好，刷新后还原
+        var prevInput = panel.querySelector('[data-topic-search]');
+        var keepSearch = prevInput ? prevInput.value : '';
+        var keepOnlyBad = !!panel.querySelector('[data-topic-filter].is-active');
+        var prevWrap = panel.querySelector('.table-wrap.scroll-y');
+        var keepScroll = prevWrap ? prevWrap.scrollTop : 0;
 
-        document.getElementById('admin-panel-topics').innerHTML =
+        var loading = cluster.live && !cluster._topicsLoaded;
+        var rows;
+        if (loading) {
+            rows = '<tr><td colspan="9" class="muted">正在通过 AdminClient 读取 Topic 列表…</td></tr>';
+        } else if (!topics.length) {
+            rows = '<tr><td colspan="9" class="muted">当前集群没有 Topic</td></tr>';
+        } else {
+            rows = topics.map(function (topic) {
+                var status = topicStatus(topic, cluster);
+                var earliest = topic.earliestOffset;
+                var latest = topic.latestOffset;
+                var offsetHint = topic.offsetPartial ? ' title="部分分区离线，仅统计可用分区"' : '';
+                var earliestText = earliest === undefined || earliest === null || earliest < 0 ? '—' : fmt(earliest) + (topic.offsetPartial ? ' *' : '');
+                var latestText = latest === undefined || latest === null || latest < 0 ? '—' : fmt(latest) + (topic.offsetPartial ? ' *' : '');
+                var safeName = esc(topic.name);
+                return '<tr data-topic="' + safeName + '" data-status="' + status + '">'
+                    + '<td><div class="topic-cell"><span class="topic-ico sm">' + esc(initials(topic.name)) + '</span>'
+                    + '<span class="mono">' + safeName + '</span>'
+                    + (topic.internal ? '<span class="tag node">内部</span>' : '') + '</div></td>'
+                    + '<td class="num">' + topic.partitions + '</td>'
+                    + '<td class="num mono offset-cell"' + offsetHint + '>' + earliestText + '</td>'
+                    + '<td class="num mono offset-cell"' + offsetHint + '>' + latestText + '</td>'
+                    + '<td class="num muted">' + topic.rf + '</td>'
+                    + '<td class="muted">' + esc(topic.retention) + '</td>'
+                    + '<td><span class="policy">' + esc(topic.policy) + '</span></td>'
+                    + '<td><span class="state' + (status === '正常' ? '' : ' warn') + '">' + status + '</span></td>'
+                    + '<td class="row-arrow">›</td>'
+                    + '</tr>';
+            }).join('');
+        }
+
+        panel.innerHTML =
             '<article class="card table-card">'
             + '<div class="table-head"><div><h3>Topics</h3>'
-            + '<p class="hint">共 ' + cluster.topicTotal + ' 个 · 下拉查看全部 · 点击行查看分区、副本与配置</p></div>'
+            + '<p class="hint">共 ' + cluster.topicTotal + ' 个 · 下拉查看全部 · 点击行查看分区、副本与配置 · 带 * 表示部分分区离线，仅统计可用分区</p></div>'
             + '<span class="flex"></span>'
             + '<span class="count-pill" id="admin-topic-shown">' + cluster.topicTotal + ' / ' + cluster.topicTotal + '</span>'
             + '<label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">'
@@ -1045,10 +1577,26 @@
             + '<input type="text" placeholder="搜索 Topic" data-topic-search></label>'
             + '<button class="filter-pill" type="button" data-topic-filter><span class="box"></span>仅看异常</button></div>'
             + '<div class="table-wrap scroll-y"><table class="admin-table">'
-            + '<colgroup><col style="width:30%"><col style="width:9%"><col style="width:8%"><col style="width:11%">'
-            + '<col style="width:12%"><col style="width:12%"><col style="width:14%"><col style="width:4%"></colgroup>'
-            + '<thead><tr><th>Topic</th><th>分区</th><th>副本</th><th>保留</th><th>大小</th><th>清理策略</th><th>状态</th><th></th></tr></thead>'
+            + '<colgroup><col style="width:26%"><col style="width:7%"><col style="width:12%"><col style="width:12%">'
+            + '<col style="width:6%"><col style="width:12%"><col style="width:11%"><col style="width:10%"><col style="width:4%"></colgroup>'
+            + '<thead><tr><th>Topic</th><th>分区</th><th>最早偏移量</th><th>最新偏移量</th><th>副本</th><th>保留</th><th>清理策略</th><th>状态</th><th></th></tr></thead>'
             + '<tbody>' + rows + '</tbody></table></div></article>';
+
+        var input = panel.querySelector('[data-topic-search]');
+        if (input) {
+            input.value = keepSearch;
+        }
+        if (keepOnlyBad) {
+            var toggle = panel.querySelector('[data-topic-filter]');
+            if (toggle) {
+                toggle.classList.add('is-active');
+            }
+        }
+        var wrap = panel.querySelector('.table-wrap.scroll-y');
+        if (wrap) {
+            wrap.scrollTop = keepScroll;
+        }
+        filterTopicRows();
     }
 
     function filterTopicRows() {
@@ -1071,45 +1619,90 @@
                 visible += 1;
             }
         });
-        count.textContent = visible + ' / ' + currentCluster().topicTotal;
+        var total = currentCluster().topicTotal;
+        count.textContent = visible + ' / ' + (typeof total === 'number' ? total : visible);
     }
 
     function renderAdminGroups() {
         var cluster = currentCluster();
         var groups = expandGroups(cluster);
-        var loading = cluster.live && !cluster._groupsLoaded;
-        var rows = loading
-            ? '<tr><td colspan="7" class="muted">正在通过 AdminClient 读取消费者组…</td></tr>'
-            : (groups.length ? groups.map(function (group) {
-            var lagWarn = group.lag > 10000;
-            return '<tr data-group="' + group.name + '">'
-                + '<td class="mono"><b>' + group.name + '</b></td>'
-                + '<td><span class="state' + (group.state === 'Empty' ? ' off' : '') + '">' + group.state + '</span></td>'
-                + '<td class="num">' + group.members + '</td>'
-                + '<td class="muted mono ellipsis">' + group.topics + '</td>'
-                + '<td class="num ' + (lagWarn ? 'warn-text' : '') + '">' + fmt(group.lag) + '</td>'
-                + '<td class="muted mono">broker-' + group.coordinator + '</td>'
-                + '<td class="row-arrow">›</td>'
-                + '</tr>';
-            }).join('') : '<tr><td colspan="7" class="muted">'
-                + (cluster.snapshotError || '当前集群没有消费者组')
-                + '</td></tr>');
+        var panel = document.getElementById('admin-panel-groups');
+        var prevInput = panel.querySelector('[data-group-search]');
+        var keepSearch = prevInput ? prevInput.value : '';
+        var prevWrap = panel.querySelector('.table-wrap.scroll-y');
+        var keepScroll = prevWrap ? prevWrap.scrollTop : 0;
 
-        document.getElementById('admin-panel-groups').innerHTML =
+        var loading = cluster.live && !cluster._groupsLoaded;
+        var rows;
+        if (loading) {
+            rows = '<tr><td colspan="7" class="muted">正在通过 AdminClient 读取消费者组…</td></tr>';
+        } else if (groups.length) {
+            rows = groups.map(function (group) {
+                var lagWarn = group.lag > 10000;
+                var safeName = esc(group.name);
+                return '<tr data-group="' + safeName + '">'
+                    + '<td class="mono"><b>' + safeName + '</b></td>'
+                    + '<td><span class="state' + (group.state === 'Empty' ? ' off' : '') + '">' + esc(group.state) + '</span></td>'
+                    + '<td class="num">' + group.members + '</td>'
+                    + '<td class="muted mono ellipsis">' + esc(group.topics) + '</td>'
+                    + '<td class="num ' + (lagWarn ? 'warn-text' : '') + '">' + fmt(group.lag) + '</td>'
+                    + '<td class="muted mono">broker-' + group.coordinator + '</td>'
+                    + '<td class="row-arrow">›</td>'
+                    + '</tr>';
+            }).join('');
+        } else {
+            rows = '<tr><td colspan="7" class="muted">'
+                + esc(cluster.snapshotError || '当前集群没有消费者组')
+                + '</td></tr>';
+        }
+
+        panel.innerHTML =
             '<article class="card table-card">'
             + '<div class="table-head"><div><h3>消费者组</h3>'
             + '<p class="hint">共 ' + cluster.groupTotal + ' 个 · 下拉查看全部 · 点击行查看成员、分区分配与 Lag</p></div>'
             + '<span class="flex"></span>'
-            + '<span class="count-pill">' + cluster.groupTotal + ' / ' + cluster.groupTotal + '</span>'
+            + '<span class="count-pill" id="admin-group-shown">' + cluster.groupTotal + ' / ' + cluster.groupTotal + '</span>'
             + '<label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">'
             + '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>'
-            + '<input type="text" placeholder="搜索消费者组"></label>'
+            + '<input type="text" placeholder="搜索消费者组" data-group-search></label>'
             + '</div>'
             + '<div class="table-wrap scroll-y"><table class="admin-table">'
-            + '<colgroup><col style="width:24%"><col style="width:10%"><col style="width:8%"><col style="width:24%">'
+            + '<colgroup><col style="width:26%"><col style="width:10%"><col style="width:8%"><col style="width:24%">'
             + '<col style="width:12%"><col style="width:14%"><col style="width:4%"></colgroup>'
             + '<thead><tr><th>消费者组</th><th>状态</th><th>成员</th><th>订阅 Topic</th><th>总 Lag</th><th>Coordinator</th><th></th></tr></thead>'
             + '<tbody>' + rows + '</tbody></table></div></article>';
+
+        var input = panel.querySelector('[data-group-search]');
+        if (input) {
+            input.value = keepSearch;
+        }
+        var wrap = panel.querySelector('.table-wrap.scroll-y');
+        if (wrap) {
+            wrap.scrollTop = keepScroll;
+        }
+        filterGroupRows();
+    }
+
+    function filterGroupRows() {
+        var panel = document.getElementById('admin-panel-groups');
+        var input = panel.querySelector('[data-group-search]');
+        if (!input) {
+            return;
+        }
+        var query = input.value.trim().toLowerCase();
+        var visible = 0;
+        Array.prototype.forEach.call(panel.querySelectorAll('tbody tr[data-group]'), function (row) {
+            var show = row.getAttribute('data-group').toLowerCase().indexOf(query) !== -1;
+            row.hidden = !show;
+            if (show) {
+                visible += 1;
+            }
+        });
+        var count = panel.querySelector('#admin-group-shown');
+        if (count) {
+            var total = currentCluster().groupTotal;
+            count.textContent = visible + ' / ' + (typeof total === 'number' ? total : visible);
+        }
     }
 
     var LAG_COLORS = DATA.lagColors;
@@ -1183,14 +1776,21 @@
         if (!element) {
             return;
         }
+        if (!series.length || !labels || labels.length < 2) {
+            element.innerHTML = '<div class="empty-state"><b>暂无足够的采样点</b>'
+                + '<span>趋势图至少需要 2 个采集点；刚开启采集或区间太短时会出现这种情况。</span></div>';
+            return;
+        }
         var W = 1000;
         var H = 320;
         var pad = { left: 52, right: 24, top: 18, bottom: 30 };
         var plotW = W - pad.left - pad.right;
         var plotH = H - pad.top - pad.bottom;
         var baseline = pad.top + plotH;
-        var allValues = series.reduce(function (acc, item) { return acc.concat(item.values); }, []);
-        var maxValue = Math.max.apply(null, allValues);
+        var allValues = series.reduce(function (acc, item) {
+            return acc.concat(item.values.filter(function (value) { return value !== null && value !== undefined; }));
+        }, []);
+        var maxValue = allValues.length ? Math.max.apply(null, allValues) : 0;
         var steps = [10, 20, 25, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000];
         var step = steps[steps.length - 1];
         for (var s = 0; s < steps.length; s++) {
@@ -1199,7 +1799,7 @@
                 break;
             }
         }
-        var maxY = Math.ceil(maxValue * 1.15 / step) * step;
+        var maxY = Math.max(step, Math.ceil(maxValue * 1.15 / step) * step);
         var count = labels.length;
 
         function px(index) {
@@ -1233,28 +1833,54 @@
 
         series.forEach(function (item, index) {
             var color = item.color || LAG_COLORS[index % LAG_COLORS.length];
-            var points = item.values.map(function (value, i) {
-                return { x: px(i), y: py(value) };
+            // 不同分区的采集点数量可能不一致，缺失点用 null 表示，按连续段分别画，不做插值
+            var runs = [];
+            var current = [];
+            item.values.forEach(function (value, i) {
+                if (value === null || value === undefined) {
+                    if (current.length) {
+                        runs.push(current);
+                        current = [];
+                    }
+                    return;
+                }
+                current.push({ x: px(i), y: py(value), index: i, value: value });
             });
-            var path = smoothPath(points);
-            if (series.length === 1) {
-                svg.push('<defs><linearGradient id="lag-area" x1="0" y1="0" x2="0" y2="1">'
-                    + '<stop offset="0%" stop-color="' + color + '" stop-opacity="0.28"/>'
-                    + '<stop offset="100%" stop-color="' + color + '" stop-opacity="0"/></linearGradient></defs>');
-                svg.push('<path d="' + path + ' L ' + points[count - 1].x.toFixed(2) + ' ' + baseline
-                    + ' L ' + points[0].x.toFixed(2) + ' ' + baseline + ' Z" fill="url(#lag-area)"/>');
+            if (current.length) {
+                runs.push(current);
             }
-            svg.push('<path d="' + path + '" fill="none" stroke="' + color + '"'
-                + ' stroke-width="' + (series.length === 1 ? '2.6' : '1.8') + '"'
-                + ' stroke-linecap="round" stroke-linejoin="round" opacity="' + (series.length === 1 ? '1' : '0.9') + '"/>');
-            var last = points[count - 1];
-            svg.push('<circle cx="' + last.x.toFixed(2) + '" cy="' + last.y.toFixed(2) + '" r="'
-                + (series.length === 1 ? '4' : '2.6') + '" fill="' + color + '"/>');
-            if (series.length === 1) {
-                svg.push('<text x="' + (last.x - 10).toFixed(2) + '" y="' + Math.max(last.y - 10, 16)
-                    + '" text-anchor="end" font-size="11.5" fill="' + color + '" font-family="var(--jb-mono)" font-weight="600">'
-                    + fmt(item.values[count - 1]) + '</text>');
+            if (!runs.length) {
+                return;
             }
+            var single = series.length === 1;
+            runs.forEach(function (points, runIndex) {
+                if (points.length < 2) {
+                    svg.push('<circle cx="' + points[0].x.toFixed(2) + '" cy="' + points[0].y.toFixed(2)
+                        + '" r="2.4" fill="' + color + '" opacity="0.9"/>');
+                    return;
+                }
+                var path = smoothPath(points);
+                if (single) {
+                    svg.push('<defs><linearGradient id="lag-area" x1="0" y1="0" x2="0" y2="1">'
+                        + '<stop offset="0%" stop-color="' + color + '" stop-opacity="0.28"/>'
+                        + '<stop offset="100%" stop-color="' + color + '" stop-opacity="0"/></linearGradient></defs>');
+                    svg.push('<path d="' + path + ' L ' + points[points.length - 1].x.toFixed(2) + ' ' + baseline
+                        + ' L ' + points[0].x.toFixed(2) + ' ' + baseline + ' Z" fill="url(#lag-area)"/>');
+                }
+                svg.push('<path d="' + path + '" fill="none" stroke="' + color + '"'
+                    + ' stroke-width="' + (single ? '2.6' : '1.8') + '"'
+                    + ' stroke-linecap="round" stroke-linejoin="round" opacity="' + (single ? '1' : '0.9') + '"/>');
+                if (runIndex === runs.length - 1) {
+                    var tail = points[points.length - 1];
+                    svg.push('<circle cx="' + tail.x.toFixed(2) + '" cy="' + tail.y.toFixed(2) + '" r="'
+                        + (single ? '4' : '2.6') + '" fill="' + color + '"/>');
+                    if (single) {
+                        svg.push('<text x="' + (tail.x - 10).toFixed(2) + '" y="' + Math.max(tail.y - 10, 16)
+                            + '" text-anchor="end" font-size="11.5" fill="' + color + '" font-family="var(--jb-mono)" font-weight="600">'
+                            + fmt(tail.value) + '</text>');
+                    }
+                }
+            });
         });
 
         svg.push('</svg>');
@@ -1263,15 +1889,18 @@
 
     function renderAdminConsumption() {
         var cluster = currentCluster();
-        if (cluster.live) {
-            document.getElementById('admin-panel-consumption').innerHTML =
-                '<article class="card panel-pad"><h3>分区消费进度</h3>'
-                + '<div class="empty-state"><b>真实 Lag 采集将在批次 3 接入</b>'
-                + '<span>本批次先完成 AdminClient 元数据接入；分区消费进度与消费延迟趋势需要后台按分钟抓取并入库。</span>'
-                + '<span class="hint">当前集群：' + cluster.name + ' · ' + cluster.bootstrap + '</span></div></article>';
+        var panel = document.getElementById('admin-panel-consumption');
+        if (cluster.live && !cluster._topicsLoaded) {
+            panel.innerHTML = '<article class="card panel-pad"><div class="empty-state"><b>正在加载集群元数据…</b>'
+                + '<span>首次进入或切换集群需要先拉一次全量快照。</span></div></article>';
             return;
         }
         var topics = expandTopics(cluster).filter(function (topic) { return !topic.internal; });
+        if (!topics.length) {
+            panel.innerHTML = '<article class="card panel-pad"><div class="empty-state"><b>该集群没有业务 Topic</b>'
+                + '<span>Lag 采集只针对业务 Topic，系统 Topic（__ 开头）不参与。</span></div></article>';
+            return;
+        }
         var topic = topics.filter(function (item) { return item.name === consumptionTopicKey; })[0];
         if (!topic) {
             topic = topics[0];
@@ -1281,13 +1910,13 @@
             return group.topics && group.topics.split(',').map(function (item) { return item.trim(); })
                 .indexOf(topic.name) !== -1;
         });
-        if (!topicGroups.length) {
+        if (!topicGroups.length && !cluster.live) {
             topicGroups = [{ name: '未采集组', state: 'Empty', members: 0, topics: topic.name, lag: 0, coordinator: 1 }];
         }
         if (!consumptionGroupKey || !topicGroups.some(function (group) { return group.name === consumptionGroupKey; })) {
-            consumptionGroupKey = topicGroups[0].name;
+            consumptionGroupKey = topicGroups.length ? topicGroups[0].name : '';
         }
-        var groupScale = consumptionGroupKey === topicGroups[0].name ? 1 : 0.62;
+        var groupScale = !topicGroups.length || consumptionGroupKey === topicGroups[0].name ? 1 : 0.62;
         if (consumptionPartitionKey !== 'all') {
             var parsed = parseInt(consumptionPartitionKey, 10);
             if (isNaN(parsed) || parsed < 0 || parsed >= topic.partitions) {
@@ -1295,34 +1924,51 @@
             }
         }
 
-        var apiConsumption = loadConsumptionApi(cluster.key, topic.name, consumptionGroupKey, function () {
-            if (adminTab === 'consumption') {
-                renderAdminConsumption();
-            }
-        });
-        var stats = (apiConsumption ? apiConsumption.partitions.partitions : buildPartitionStats(topic)).map(function (item) {
+        var apiConsumption = loadConsumptionApi(cluster.key, topic.name, consumptionGroupKey, !!cluster.live,
+            function () {
+                if (adminTab === 'consumption') {
+                    renderAdminConsumption();
+                }
+            });
+        var rawStats = apiConsumption ? apiConsumption.partitions.partitions : (cluster.live ? [] : buildPartitionStats(topic));
+        var stats = rawStats.map(function (item) {
             var lag = apiConsumption ? Math.max(0, Math.round(item.lag)) : Math.max(0, Math.round(item.lag * groupScale));
             return {
                 partition: item.partition,
                 current: item.current !== undefined ? item.current : Math.max(0, item.end - lag),
                 end: item.end !== undefined ? item.end : item.logEnd,
                 lag: lag,
-                rate: item.rate || 0
+                rate: item.rate || 0,
+                noCommit: !!item.noCommit
             };
         });
+
+        if (!stats.length) {
+            panel.innerHTML = consumptionEmptyHtml(cluster, topics, topic, topicGroups);
+            return;
+        }
+        // 真实集群消费者组接口降级时页面读不到订阅组，这里采用后端返回的“主组”
+        if (!consumptionGroupKey && apiConsumption && apiConsumption.partitions.group) {
+            consumptionGroupKey = apiConsumption.partitions.group;
+        }
         var totalLag = stats.reduce(function (sum, item) { return sum + item.lag; }, 0);
         var totalRate = stats.reduce(function (sum, item) { return sum + item.rate; }, 0);
         var maxStat = stats.reduce(function (max, item) { return item.lag > max.lag ? item : max; }, stats[0]);
         var selected = consumptionPartitionKey === 'all' ? null : parseInt(consumptionPartitionKey, 10);
 
         var topicOptions = topics.map(function (item) {
-            return '<option value="' + item.name + '"' + (item.name === topic.name ? ' selected' : '') + '>'
-                + item.name + '（' + item.partitions + ' 分区）</option>';
+            return '<option value="' + esc(item.name) + '"' + (item.name === topic.name ? ' selected' : '') + '>'
+                + esc(item.name) + '（' + item.partitions + ' 分区）</option>';
         }).join('');
         var groupOptions = topicGroups.map(function (group) {
-            return '<option value="' + group.name + '"' + (group.name === consumptionGroupKey ? ' selected' : '') + '>'
-                + group.name + ' · ' + group.state + '</option>';
+            return '<option value="' + esc(group.name) + '"' + (group.name === consumptionGroupKey ? ' selected' : '') + '>'
+                + esc(group.name) + ' · ' + esc(group.state) + '</option>';
         }).join('');
+        if (!groupOptions) {
+            var resolvedGroup = apiConsumption && apiConsumption.partitions.group ? apiConsumption.partitions.group : '';
+            groupOptions = '<option value="' + esc(resolvedGroup) + '" selected>'
+                + esc(resolvedGroup || '自动选择主组（暂未读到订阅组）') + '</option>';
+        }
         var partitionOptions = '<option value="all"' + (selected === null ? ' selected' : '') + '>全部 '
             + topic.partitions + ' 个分区</option>'
             + stats.map(function (item) {
@@ -1331,7 +1977,7 @@
             }).join('');
 
         var startSec = parseClock(consumptionRangeStart, 0);
-        var endSec = parseClock(consumptionRangeEnd, 14 * 3600 + 34 * 60);
+        var endSec = parseClock(consumptionRangeEnd, 86399);
         if (endSec <= startSec) {
             endSec = Math.min(86399, startSec + 3600);
         }
@@ -1355,16 +2001,28 @@
         var showAllEffective = selected === null && (consumptionShowAll || stats.length <= 8);
         var topStats = stats.slice().sort(function (a, b) { return b.lag - a.lag; }).slice(0, 8)
             .sort(function (a, b) { return a.partition - b.partition; });
-        var chartStats = selected !== null ? [stats[selected]] : (showAllEffective ? stats : topStats);
+        var chartStats = selected !== null
+            ? stats.filter(function (item) { return item.partition === selected; })
+            : (showAllEffective ? stats : topStats);
         var chartLabels = timePoints.labels;
         var series;
         if (apiConsumption && apiConsumption.trend && apiConsumption.trend.series.length) {
-            var firstPoints = apiConsumption.trend.series[0].points || [];
-            chartLabels = firstPoints.map(function (point) { return clockFromEpoch(point.time); });
+            // 各分区采样点可能不一致，先取所有时间点的并集，再按时间对齐，缺的点留 null
+            var timeSet = {};
+            apiConsumption.trend.series.forEach(function (line) {
+                (line.points || []).forEach(function (point) { timeSet[point.time] = true; });
+            });
+            var times = Object.keys(timeSet).map(Number).filter(function (value) { return !isNaN(value); });
+            times.sort(function (a, b) { return a - b; });
+            chartLabels = times.map(function (time) { return clockFromEpoch(time); });
             series = apiConsumption.trend.series.map(function (line) {
+                var byTime = {};
+                (line.points || []).forEach(function (point) { byTime[point.time] = point.lag; });
                 return {
                     partition: line.partition,
-                    values: (line.points || []).map(function (point) { return point.lag; }),
+                    values: times.map(function (time) {
+                        return Object.prototype.hasOwnProperty.call(byTime, time) ? byTime[time] : null;
+                    }),
                     color: LAG_COLORS[line.partition % LAG_COLORS.length]
                 };
             });
@@ -1391,18 +2049,20 @@
             + '<label class="mini-field big"><span>Topic</span><select id="consume-topic">' + topicOptions + '</select></label>'
             + '<label class="mini-field big"><span>消费者组</span><select id="consume-group">' + groupOptions + '</select></label>'
             + '<span class="flex"></span>'
-            + '<span class="tag local">每分钟抓取入库</span>'
-            + '<span class="hint">抓取频率可在「采集配置」中调整</span>'
+            + '<span class="tag local">' + lagIntervalText() + ' 抓取入库</span>'
+            + '<span class="hint">最近抓取 ' + (apiConsumption && apiConsumption.partitions.collectTime
+                ? dateTimeText(apiConsumption.partitions.collectTime) : '—') + ' · 频率可在「采集配置」调整</span>'
             + '</div>'
             + '<div class="kpis admin-kpis consume-kpis">'
-            + kpiCard('topic', 'Topic 分区', topic.partitions + '<span class="unit">个</span>', topic.name + ' · RF ' + topic.rf)
-            + kpiCard('delay', '总 Lag', fmt(totalLag) + '<span class="unit">条</span>', consumptionGroupKey + ' · 全部分区合计', true)
-            + kpiCard('activity', '消费速率', fmt(totalRate) + '<span class="unit">条/秒</span>', consumptionGroupKey + ' · 全部分区当前合计')
+            + kpiCard('topic', 'Topic 分区', topic.partitions + '<span class="unit">个</span>', esc(topic.name) + ' · RF ' + topic.rf)
+            + kpiCard('delay', '总 Lag', fmt(totalLag) + '<span class="unit">条</span>', esc(consumptionGroupKey) + ' · 全部分区合计', true)
+            + kpiCard('activity', '消费速率', fmt(totalRate) + '<span class="unit">条/秒</span>', esc(consumptionGroupKey) + ' · 全部分区当前合计')
             + kpiCard('layers', '最大分区 Lag', fmt(maxStat.lag) + '<span class="unit">条</span>', 'P' + maxStat.partition, maxStat.lag > 5000)
             + '</div>'
             + '<article class="card table-card consume-table">'
             + '<div class="table-head"><div><h3>分区消费进度</h3>'
-            + '<p class="hint">' + topic.name + ' · ' + consumptionGroupKey + ' · 每分钟抓取一次并写入数据库，点击行可在下方只看该分区</p></div>'
+            + '<p class="hint">' + esc(topic.name) + ' · ' + esc(consumptionGroupKey) + ' · ' + lagIntervalText()
+            + '抓取一次并写入 kafka_partition_lag，点击行可在下方只看该分区</p></div>'
             + '<span class="flex"></span><span class="count-pill">' + topic.partitions + ' 个分区</span></div>'
             + '<div class="table-wrap scroll-y compact"><table class="admin-table">'
             + '<colgroup><col style="width:12%"><col style="width:22%"><col style="width:22%"><col style="width:18%">'
@@ -1412,7 +2072,7 @@
             + '<article class="card lag-card">'
             + '<div class="chart-head">'
             + '<div class="chart-title"><h3>消费延迟趋势</h3>'
-            + '<p class="hint">' + consumptionGroupKey + ' · ' + (selected === null
+            + '<p class="hint">' + esc(consumptionGroupKey) + ' · ' + (selected === null
                 ? (truncated
                     ? '默认展示 Lag 最高的前 8 个分区（共 ' + topic.partitions + ' 个）'
                     : '全部 ' + topic.partitions + ' 个分区 · 每条曲线对应一个分区')
@@ -1438,6 +2098,48 @@
             + '</article>';
 
         renderLagChart(document.getElementById('lag-chart'), series, chartLabels);
+    }
+
+    function lagIntervalText() {
+        var seconds = LAG_STATUS && LAG_STATUS.intervalSeconds ? Number(LAG_STATUS.intervalSeconds) : 60;
+        return seconds >= 60 ? ('每 ' + (seconds / 60) + ' 分钟') : ('每 ' + seconds + ' 秒');
+    }
+
+    /** 没有 Lag 明细时的空态：区分“集群没组/组接口不可用”和“还没跑采集”。 */
+    function consumptionEmptyHtml(cluster, topics, topic, topicGroups) {
+        var topicOptions = topics.map(function (item) {
+            return '<option value="' + esc(item.name) + '"' + (item.name === topic.name ? ' selected' : '') + '>'
+                + esc(item.name) + '（' + item.partitions + ' 分区）</option>';
+        }).join('');
+        var groupOptions = topicGroups.map(function (group) {
+            return '<option value="' + esc(group.name) + '"' + (group.name === consumptionGroupKey ? ' selected' : '') + '>'
+                + esc(group.name) + ' · ' + esc(group.state) + '</option>';
+        }).join('') || '<option value="" selected>自动选择主组</option>';
+
+        var title = '该 Topic 还没有 Lag 采集数据';
+        var detail = '后台按「采集配置」里的频率抓取 committed offset 与 log end 后写入 kafka_partition_lag；'
+            + '刚开启采集时至少要等一个采集周期。';
+        if (cluster.snapshotError) {
+            title = '消费者组数据不可用，暂时采不到 Lag';
+            detail = cluster.snapshotError;
+        } else if (cluster.live && !topicGroups.length) {
+            detail = '集群当前没有消费者组订阅该 Topic（或消费者都未提交位点）。没有提交位点时无法计算 Lag，'
+                + '采集会跳过该 Topic，而不是写入 0。';
+        }
+        var lastRun = LAG_STATUS && LAG_STATUS.table ? LAG_STATUS.table.lastCollectTime : 0;
+        return '<div class="consume-toolbar card">'
+            + '<label class="mini-field big"><span>Topic</span><select id="consume-topic">' + topicOptions + '</select></label>'
+            + '<label class="mini-field big"><span>消费者组</span><select id="consume-group">' + groupOptions + '</select></label>'
+            + '<span class="flex"></span>'
+            + '<span class="tag local">' + lagIntervalText() + '抓取入库</span>'
+            + '</div>'
+            + '<article class="card panel-pad"><div class="empty-state"><b>' + esc(title) + '</b>'
+            + '<span>' + esc(detail) + '</span>'
+            + '<span class="hint">最近一次全局采集：' + dateTimeText(lastRun)
+            + ' · 当前集群：' + esc(cluster.name) + ' · Topic：' + esc(topic.name)
+            + ' · 写入表 kafka_partition_lag</span>'
+            + '<button class="btn ghost sm" type="button" id="consume-collect">立即采集一次</button>'
+            + '</div></article>';
     }
 
     function syncAdminTabs() {
@@ -1484,6 +2186,33 @@
         cluster.lastSync = Number(snapshot.generatedAt || Date.now());
     }
 
+    /* P7：列表一律“全量下拉”。后端单页上限 500，Topic 可能到千级，
+       这里按 total 翻页累加，避免 500 之后静默截断。 */
+    function fetchAdminAll(path, pageSize, onDone, onError) {
+        var items = [];
+        var page = 1;
+        var limit = 8;
+        function step() {
+            var sep = path.indexOf('?') >= 0 ? '&' : '?';
+            apiGet(path + sep + 'page=' + page + '&pageSize=' + pageSize, function (data) {
+                var batch = data.items || [];
+                var total = Number(data.total || 0);
+                items = items.concat(batch);
+                if (batch.length > 0 && (total > items.length || total === 0) && page < limit) {
+                    page += 1;
+                    step();
+                    return;
+                }
+                onDone(items, total || items.length);
+            }, function (error) {
+                if (onError) {
+                    onError(error);
+                }
+            });
+        }
+        step();
+    }
+
     function loadAdminData(cluster, force) {
         if (!cluster || !API_MODE || !cluster.live) {
             renderAdminPanels();
@@ -1497,6 +2226,8 @@
         var snapshotPath = '/admin/clusters/' + encodeURIComponent(cluster.key) + '/snapshot?refresh=' + (force ? 'true' : 'false');
         apiGet(snapshotPath, function (snapshot) {
             applyLiveSnapshot(cluster, snapshot);
+            // 新一轮快照生效，抽屉缓存随之失效，保证明细不落后于快照
+            adminDrawerCache = {};
             renderAdminPanels();
             var pending = 2;
             var done = function () {
@@ -1504,25 +2235,26 @@
                 if (pending <= 0) {
                     cluster._loading = false;
                     cluster.lastSync = Date.now();
+                    markPageUpdated();
                     renderAdminPanels();
                     updateAdminSync();
                 }
             };
-            apiGet('/admin/clusters/' + encodeURIComponent(cluster.key) + '/topics?page=1&pageSize=500&includeInternal=true',
-                function (data) {
-                    cluster._allTopics = data.items || [];
+            fetchAdminAll('/admin/clusters/' + encodeURIComponent(cluster.key) + '/topics?includeInternal=true',
+                500, function (items, total) {
+                    cluster._allTopics = items;
                     cluster._topicsLoaded = true;
-                    cluster.topicTotal = Number(data.total || cluster._allTopics.length);
+                    cluster.topicTotal = total;
                     done();
                 }, function () {
                     cluster._topicsLoaded = true;
                     done();
                 });
-            apiGet('/admin/clusters/' + encodeURIComponent(cluster.key) + '/groups?page=1&pageSize=500',
-                function (data) {
-                    cluster._allGroups = data.items || [];
+            fetchAdminAll('/admin/clusters/' + encodeURIComponent(cluster.key) + '/groups',
+                500, function (items, total) {
+                    cluster._allGroups = items;
                     cluster._groupsLoaded = true;
-                    cluster.groupTotal = Number(data.total || cluster._allGroups.length);
+                    cluster.groupTotal = total;
                     done();
                 }, function () {
                     cluster._groupsLoaded = true;
@@ -1594,7 +2326,10 @@
             if (adminCountdown <= 0) {
                 adminCountdown = 60;
                 updateAdminSync();
-                loadAdminData(currentCluster(), true);
+                // 新一轮刷新前清掉消费页缓存，才能看到最新一轮采集的 Lag 点位
+                invalidateApiCache('consumption|');
+                // 周期刷新走 60 秒缓存（refresh=false），强制重建只留给进入页面/切集群
+                loadAdminData(currentCluster(), false);
             }
         }, 1000);
     }
@@ -1603,6 +2338,65 @@
         if (adminTimer) {
             window.clearInterval(adminTimer);
             adminTimer = null;
+        }
+    }
+
+    /* 概览 / Topic 页的 60 秒自动刷新与倒计时；刷新按钮走同一入口 */
+    var pageAutoTimer = null;
+    var pageCountdown = 60;
+
+    function updatePageCountdown() {
+        var count = document.querySelector('.page-bar .sync .count');
+        if (count && viewAdmin.hidden) {
+            count.textContent = String(Math.max(0, pageCountdown));
+        }
+    }
+
+    function markPageUpdated() {
+        var el = document.getElementById('page-updated');
+        if (!el) {
+            return;
+        }
+        var now = new Date();
+        function two(n) {
+            return (n < 10 ? '0' : '') + n;
+        }
+        el.textContent = '更新于 ' + two(now.getHours()) + ':' + two(now.getMinutes()) + ':' + two(now.getSeconds());
+    }
+
+    function refreshMonitorView(force) {
+        if (!viewTopic.hidden) {
+            renderTopic(force);
+        } else {
+            renderOverview(force);
+        }
+    }
+
+    function resetPageCountdown() {
+        pageCountdown = 60;
+        updatePageCountdown();
+    }
+
+    function startPageAutoRefresh() {
+        stopPageAutoRefresh();
+        resetPageCountdown();
+        pageAutoTimer = window.setInterval(function () {
+            if (document.hidden || !viewAdmin.hidden) {
+                return;
+            }
+            pageCountdown -= 1;
+            updatePageCountdown();
+            if (pageCountdown <= 0) {
+                resetPageCountdown();
+                refreshMonitorView(true);
+            }
+        }, 1000);
+    }
+
+    function stopPageAutoRefresh() {
+        if (pageAutoTimer) {
+            window.clearInterval(pageAutoTimer);
+            pageAutoTimer = null;
         }
     }
 
@@ -1657,7 +2451,7 @@
 
     function openMysqlEdit() {
         if (!API_MODE) {
-            window.alert('当前为本地预览模式，未连接后端接口。');
+            notify('当前为本地预览模式，未连接后端接口。');
             return;
         }
         loadMysqlConfig(function () {
@@ -1679,7 +2473,7 @@
     document.getElementById('mysql-test').addEventListener('click', function () {
         var button = this;
         if (!API_MODE) {
-            window.alert('当前为本地预览模式，未连接后端接口。');
+            notify('当前为本地预览模式，未连接后端接口。');
             return;
         }
         button.disabled = true;
@@ -1739,7 +2533,7 @@
 
     document.getElementById('mysql-rebuild').addEventListener('click', function () {
         if (!API_MODE) {
-            window.alert('当前为本地预览模式，未连接后端接口。');
+            notify('当前为本地预览模式，未连接后端接口。');
             return;
         }
         document.getElementById('mysql-rebuild-name').textContent = (mysqlConfig && mysqlConfig.name) || 'jarboot_kafka_monitor';
@@ -1780,15 +2574,227 @@
         });
     });
 
+    /* ---------------- 采集配置：分区 Lag 采集卡片 ---------------- */
+    function invalidateApiCache(prefix) {
+        Object.keys(API_CACHE).forEach(function (key) {
+            if (key.indexOf(prefix) === 0) {
+                delete API_CACHE[key];
+            }
+        });
+    }
+
+    function lagFeedback(text, ok) {
+        var el = document.getElementById('lag-feedback');
+        if (!el) {
+            return;
+        }
+        el.hidden = !text;
+        el.textContent = text || '';
+        el.className = 'hint config-feedback ' + (ok ? 'ok' : 'warn-text');
+    }
+
+    function renderLagCard(data) {
+        if (!data) {
+            return;
+        }
+        LAG_STATUS = data;
+        var interval = document.getElementById('lag-interval');
+        if (interval) {
+            interval.value = String(data.intervalSeconds || 60);
+        }
+        var mode = document.getElementById('lag-mode');
+        if (mode) {
+            mode.value = data.mode || 'PRIMARY_PER_TOPIC';
+        }
+        var state = document.getElementById('lag-state');
+        if (state) {
+            state.textContent = data.enabled ? (data.running ? '采集中' : '运行中') : '已关闭';
+            state.className = 'state' + (!data.enabled ? ' off' : (data.lastError ? ' warn' : ''));
+        }
+        var table = data.table || {};
+        var clusters = data.liveClusters || [];
+        var scope = document.getElementById('lag-scope');
+        if (scope) {
+            scope.textContent = clusters.length
+                ? clusters.length + ' 个集群 · ' + fmt(table.lastPartitions || 0) + ' 个分区 · '
+                    + fmt(table.lastGroups || 0) + ' 个组'
+                : '未配置真实集群';
+        }
+        var lastRun = data.lastRun || {};
+        var rows = document.getElementById('lag-rows');
+        if (rows) {
+            rows.textContent = (lastRun.samples !== undefined ? fmt(lastRun.samples) : '0') + ' 行 / 次 · 已写入 '
+                + fmt(lastRun.rows || 0) + ' 行';
+        }
+        var capacity = data.capacity || {};
+        var capacityEl = document.getElementById('lag-capacity');
+        if (capacityEl) {
+            if (capacity.rowsPerDay === undefined) {
+                capacityEl.textContent = '—';
+                capacityEl.className = '';
+            } else {
+                capacityEl.textContent = capacity.level + ' · ' + fmt(capacity.rowsPerDay) + ' 行/天 · 7 天 '
+                    + fmt(capacity.rowsInWindow) + ' 行';
+                capacityEl.className = capacity.level === 'DANGER' ? 'warn-text' : '';
+            }
+        }
+        var retention = document.getElementById('lag-retention');
+        if (retention) {
+            retention.textContent = (data.retentionDays || 7) + ' 天 · 当前 ' + fmt(table.rows || 0) + ' 行';
+        }
+        var hour = document.getElementById('lag-hour');
+        if (hour) {
+            hour.textContent = (data.hourRetentionDays || 30) + ' 天';
+        }
+        var last = document.getElementById('lag-last');
+        if (last) {
+            last.textContent = dateTimeText(table.lastCollectTime || data.lastRunAt);
+        }
+        var next = document.getElementById('lag-next');
+        if (next) {
+            next.textContent = data.enabled && data.nextRunAt ? dateTimeText(data.nextRunAt) : '—';
+        }
+        lagFeedback(data.lastError || '', !data.lastError);
+    }
+
+    function loadLagConfig(callback) {
+        if (!API_MODE) {
+            if (callback) {
+                callback();
+            }
+            return;
+        }
+        apiGet('/config/lag', function (data) {
+            renderLagCard(data);
+            if (callback) {
+                callback();
+            }
+        }, function () {
+            lagFeedback('采集配置读取失败，请检查后端日志', false);
+        });
+    }
+
+    function saveLagConfig() {
+        if (!API_MODE) {
+            return;
+        }
+        var interval = Number(document.getElementById('lag-interval').value);
+        var mode = document.getElementById('lag-mode').value;
+        var currentGroups = LAG_STATUS && LAG_STATUS.table ? Number(LAG_STATUS.table.lastGroups || 0) : 0;
+        if (mode === 'ALL_ACTIVE' && currentGroups > 8) {
+            var ok = window.confirm('ALL_ACTIVE 会采集全部活跃组，目前约 ' + currentGroups
+                + ' 个组，采集行数约为“分区数 × 组数 × 每天次数”。数据量会明显放大，确认切换？');
+            if (!ok) {
+                document.getElementById('lag-mode').value = LAG_STATUS.mode || 'PRIMARY_PER_TOPIC';
+                return;
+            }
+        }
+        function putLagConfig(confirmAllActive) {
+            var body = { intervalSeconds: interval, mode: mode };
+            if (confirmAllActive) {
+                body.confirm = true;
+            }
+            apiSend('PUT', '/config/lag', body, function (data) {
+                renderLagCard(data);
+                lagFeedback('采集频率 ' + (interval >= 60 ? interval / 60 + ' 分钟' : interval + ' 秒')
+                    + ' · 模式 ' + mode + ' 已生效', true);
+                invalidateApiCache('consumption|');
+                if (!viewAdmin.hidden) {
+                    renderAdminConsumption();
+                }
+            }, function (error) {
+                if (error && error.code === 4005) {
+                    // 后端判定 ALL_ACTIVE 的 7 天写入量超阈值，确认后带 confirm 重发
+                    if (window.confirm(error.message)) {
+                        putLagConfig(true);
+                        return;
+                    }
+                    document.getElementById('lag-mode').value = LAG_STATUS.mode || 'PRIMARY_PER_TOPIC';
+                    lagFeedback('已取消切换到 ALL_ACTIVE', false);
+                    return;
+                }
+                lagFeedback('保存失败，配置未生效', false);
+            });
+        }
+
+        putLagConfig(false);
+    }
+
+    document.getElementById('lag-interval').addEventListener('change', saveLagConfig);
+    document.getElementById('lag-mode').addEventListener('change', saveLagConfig);
+    document.getElementById('lag-collect').addEventListener('click', function () {
+        if (!API_MODE) {
+            notify('当前为本地预览模式，未连接后端接口。');
+            return;
+        }
+        var button = this;
+        button.disabled = true;
+        button.textContent = '采集中…';
+        apiSend('POST', '/lag/collect', null, function (data) {
+            button.disabled = false;
+            button.textContent = '立即采集';
+            var summary = data && data.busy ? data.message
+                : ('本轮写入 ' + fmt((data && data.rows) || 0) + ' 行 · 覆盖 ' + fmt((data && data.clusters) || 0)
+                    + ' 个集群 · 耗时 ' + ((data && data.durationMs) || 0) + 'ms');
+            lagFeedback(summary + (data && data.error ? (' · ' + data.error) : ''), !(data && data.error));
+            invalidateApiCache('consumption|');
+            loadLagConfig();
+            if (!viewAdmin.hidden) {
+                renderAdminConsumption();
+            }
+        }, function () {
+            button.disabled = false;
+            button.textContent = '立即采集';
+        });
+    });
+
     /* ---------------- Admin 明细抽屉 ---------------- */
     var drawerMask = document.getElementById('drawer-mask');
+    // P7：抽屉详情按 cluster+topic/group 缓存 60 秒，快照刷新时整体失效
+    var adminDrawerCache = {};
+    var adminDrawerSeq = 0;
+    var drawerReturnFocus = null;
 
     function closeDrawer() {
+        var wasOpen = !drawerMask.hidden;
         drawerMask.hidden = true;
+        adminDrawerSeq += 1;
+        if (wasOpen && drawerReturnFocus && typeof drawerReturnFocus.focus === 'function') {
+            drawerReturnFocus.focus();
+        }
+        drawerReturnFocus = null;
     }
 
     var activeTopic = null;
     var activeTopicDetail = null;
+
+    function drawerCacheKey(kind, name) {
+        return currentCluster().key + '|' + kind + '|' + name;
+    }
+
+    function readDrawerCache(kind, name) {
+        var cached = adminDrawerCache[drawerCacheKey(kind, name)];
+        return cached && Date.now() - cached.ts < 60000 ? cached.detail : null;
+    }
+
+    function writeDrawerCache(kind, name, detail) {
+        adminDrawerCache[drawerCacheKey(kind, name)] = { ts: Date.now(), detail: detail };
+    }
+
+    function rememberDrawerFocus() {
+        var el = document.activeElement;
+        drawerReturnFocus = el && el !== document.body ? el : null;
+    }
+
+    function renderDrawerError(message, retry) {
+        var body = document.getElementById('drawer-body');
+        body.innerHTML = '<div class="empty-state"><b>明细加载失败</b><span>' + esc(message || '接口未返回数据')
+            + '</span><button class="btn ghost sm" type="button">重试</button></div>';
+        var button = body.querySelector('button');
+        if (button) {
+            button.addEventListener('click', retry);
+        }
+    }
 
     function openTopicDrawer(name) {
         var cluster = currentCluster();
@@ -1796,16 +2802,29 @@
         if (!topic) {
             return;
         }
+        rememberDrawerFocus();
         activeTopic = topic;
         activeTopicDetail = null;
         renderTopicDrawerBody();
         drawerMask.hidden = false;
+        var seq = ++adminDrawerSeq;
+        var cached = readDrawerCache('topic', name);
+        if (cached) {
+            activeTopicDetail = cached;
+            renderTopicDrawerBody();
+            return;
+        }
         if (API_MODE) {
             apiGet('/admin/clusters/' + encodeURIComponent(cluster.key) + '/topics/' + encodeURIComponent(name),
                 function (detail) {
-                    if (activeTopic && activeTopic.name === name && !drawerMask.hidden) {
+                    writeDrawerCache('topic', name, detail);
+                    if (seq === adminDrawerSeq && activeTopic && activeTopic.name === name && !drawerMask.hidden) {
                         activeTopicDetail = detail;
                         renderTopicDrawerBody();
+                    }
+                }, function (error) {
+                    if (seq === adminDrawerSeq && activeTopic && activeTopic.name === name && !drawerMask.hidden) {
+                        renderDrawerError(error && error.message, function () { openTopicDrawer(name); });
                     }
                 });
         }
@@ -1827,9 +2846,15 @@
         document.getElementById('drawer-meta').innerHTML =
             '<span class="tag node">' + partitionCount + ' 分区</span>'
             + '<span class="tag local">RF ' + rf + '</span>'
-            + '<span class="state' + (topic.status ? ' warn' : '') + '">' + (topic.status || '正常') + '</span>'
-            + '<span class="hint-inline">保留 ' + (detail ? detail.retention : topic.retention) + ' · '
-            + (detail ? detail.size : topic.size) + '</span>';
+            + '<span class="state' + (topic.status ? ' warn' : '') + '">' + esc(topic.status || '正常') + '</span>'
+            + '<span class="hint-inline">保留 ' + esc((detail ? detail.retention : topic.retention) || '—') + '</span>';
+
+        if (API_MODE && !detail) {
+            document.getElementById('drawer-body').innerHTML =
+                '<div class="empty-state"><b>正在加载 Topic 明细</b>'
+                + '<p>分区、副本与配置来自 AdminClient，加载完成后自动显示。</p></div>';
+            return;
+        }
 
         var partitionRows = '';
         if (partitionDetails) {
@@ -1886,15 +2911,15 @@
                 ['compression.type', 'producer', '默认']
             ];
         var configRows = configs.map(function (row) {
-            return '<tr><td class="mono">' + row[0] + '</td><td class="mono">' + row[1] + '</td>'
-                + '<td><span class="policy">' + row[2] + '</span></td></tr>';
+            return '<tr><td class="mono">' + esc(row[0]) + '</td><td class="mono">' + esc(row[1]) + '</td>'
+                + '<td><span class="policy">' + esc(row[2]) + '</span></td></tr>';
         }).join('');
 
         document.getElementById('drawer-body').innerHTML =
             '<div class="drawer-kpis">'
             + '<div class="drawer-kpi"><span>分区</span><b>' + partitionCount + '</b></div>'
             + '<div class="drawer-kpi"><span>副本数</span><b>' + rf + '</b></div>'
-            + '<div class="drawer-kpi"><span>占用空间</span><b>' + (detail ? detail.size : topic.size) + '</b></div>'
+            + '<div class="drawer-kpi"><span>状态</span><b>' + esc(topic.status || '正常') + '</b></div>'
             + '</div>'
             + '<section class="drawer-section"><h3>分区与副本 <span class="count-pill">全部 ' + partitionCount + '</span></h3>'
             + '<div class="table-wrap scroll-y"><table><colgroup><col style="width:12%"><col style="width:16%"><col style="width:34%">'
@@ -1943,6 +2968,18 @@
         }
         var cluster = currentCluster();
         var detail = activeGroupDetail;
+        if (API_MODE && !detail) {
+            document.getElementById('drawer-eyebrow').textContent = 'CONSUMER GROUP · ' + cluster.name;
+            document.getElementById('drawer-title').textContent = group.name;
+            document.getElementById('drawer-meta').innerHTML =
+                '<span class="state' + (group.state === 'Empty' ? ' off' : '') + '">' + esc(group.state) + '</span>'
+                + '<span class="tag node">' + group.members + ' 成员</span>'
+                + '<span class="hint-inline">Coordinator broker-' + group.coordinator + '</span>';
+            document.getElementById('drawer-body').innerHTML =
+                '<div class="empty-state"><b>正在加载消费者组明细</b>'
+                + '<p>成员、分区分配与 Lag 来自 AdminClient，加载完成后自动显示。</p></div>';
+            return;
+        }
         var topics = detail ? detail.subscriptions : groupTopics(group);
         var memberCount = detail ? detail.members.length : group.members;
         var selectedLag = detail
@@ -1953,7 +2990,7 @@
         document.getElementById('drawer-eyebrow').textContent = 'CONSUMER GROUP · ' + cluster.name;
         document.getElementById('drawer-title').textContent = group.name;
         document.getElementById('drawer-meta').innerHTML =
-            '<span class="state' + (group.state === 'Empty' ? ' off' : '') + '">' + group.state + '</span>'
+            '<span class="state' + (group.state === 'Empty' ? ' off' : '') + '">' + esc(group.state) + '</span>'
             + '<span class="tag node">' + memberCount + ' 成员</span>'
             + '<span class="tag local">' + topics.length + ' 订阅 Topic</span>'
             + '<span class="hint-inline">Coordinator broker-' + group.coordinator + '</span>';
@@ -1966,10 +3003,10 @@
                 }).map(function (item) {
                     return item.topic + '#' + (item.partitions || []).join(',');
                 }).join(' · ');
-                memberRows += '<tr><td class="mono">' + member.memberId + '</td>'
-                    + '<td class="mono muted">' + member.clientId + '</td>'
-                    + '<td class="mono muted">' + member.host + '</td>'
-                    + '<td class="mono assign">' + (assignment || '—') + '</td></tr>';
+                memberRows += '<tr><td class="mono break">' + esc(member.memberId) + '</td>'
+                    + '<td class="mono muted break">' + esc(member.clientId) + '</td>'
+                    + '<td class="mono muted">' + esc(member.host) + '</td>'
+                    + '<td class="mono assign">' + esc(assignment || '—') + '</td></tr>';
             });
         } else {
             for (var i = 0; i < memberCount; i++) {
@@ -1979,7 +3016,7 @@
                 } else if (topics.length) {
                     assignment = filter + '#' + i;
                 }
-                memberRows += '<tr><td class="mono">' + group.name + '-' + i + '</td>'
+                memberRows += '<tr><td class="mono">' + esc(group.name) + '-' + i + '</td>'
                     + '<td class="mono muted">client-' + (1000 + i * 37) + '</td>'
                     + '<td class="mono muted">10.20.8.' + (41 + i) + '</td>'
                     + '<td class="mono assign">' + assignment + '</td></tr>';
@@ -1990,7 +3027,7 @@
         if (detail) {
             detail.lag.filter(function (item) { return filter === 'all' || item.topic === filter; })
                 .forEach(function (item) {
-                    lagRows += '<tr><td class="mono">' + item.topic + '</td>'
+                    lagRows += '<tr><td class="mono">' + esc(item.topic) + '</td>'
                         + '<td class="num">' + item.partition + '</td>'
                         + '<td class="num muted">' + fmt(item.committed) + '</td>'
                         + '<td class="num muted">' + fmt(item.logEnd) + '</td>'
@@ -2008,7 +3045,7 @@
                     var lag = k === shares.length - 1 ? item.lag - assigned : Math.round(item.lag * share);
                     assigned += lag;
                     end += 1400;
-                    lagRows += '<tr><td class="mono">' + item.topic + '</td>'
+                    lagRows += '<tr><td class="mono">' + esc(item.topic) + '</td>'
                         + '<td class="num">' + k + '</td>'
                         + '<td class="num muted">' + fmt(end - lag) + '</td>'
                         + '<td class="num muted">' + fmt(end) + '</td>'
@@ -2019,7 +3056,7 @@
 
         var options = '<option value="all"' + (filter === 'all' ? ' selected' : '') + '>全部 Topic（' + topics.length + '）</option>'
             + topics.map(function (topic) {
-                return '<option value="' + topic + '"' + (filter === topic ? ' selected' : '') + '>' + topic + '</option>';
+                return '<option value="' + esc(topic) + '"' + (filter === topic ? ' selected' : '') + '>' + esc(topic) + '</option>';
             }).join('');
 
         document.getElementById('drawer-body').innerHTML =
@@ -2051,16 +3088,29 @@
         if (!group) {
             return;
         }
+        rememberDrawerFocus();
         activeGroup = group;
         activeGroupDetail = null;
         renderGroupDrawerBody('all');
         drawerMask.hidden = false;
+        var seq = ++adminDrawerSeq;
+        var cached = readDrawerCache('group', name);
+        if (cached) {
+            activeGroupDetail = cached;
+            renderGroupDrawerBody('all');
+            return;
+        }
         if (API_MODE) {
             apiGet('/admin/clusters/' + encodeURIComponent(cluster.key) + '/groups/' + encodeURIComponent(name),
                 function (detail) {
-                    if (activeGroup && activeGroup.name === name && !drawerMask.hidden) {
+                    writeDrawerCache('group', name, detail);
+                    if (seq === adminDrawerSeq && activeGroup && activeGroup.name === name && !drawerMask.hidden) {
                         activeGroupDetail = detail;
                         renderGroupDrawerBody('all');
+                    }
+                }, function (error) {
+                    if (seq === adminDrawerSeq && activeGroup && activeGroup.name === name && !drawerMask.hidden) {
+                        renderDrawerError(error && error.message, function () { openGroupDrawer(name); });
                     }
                 });
         }
@@ -2160,6 +3210,19 @@
         }
     });
     consumePanel.addEventListener('click', function (event) {
+        if (event.target.id === 'consume-collect') {
+            var button = event.target;
+            button.disabled = true;
+            button.textContent = '采集中…';
+            apiSend('POST', '/lag/collect', null, function () {
+                invalidateApiCache('consumption|');
+                renderAdminConsumption();
+            }, function () {
+                button.disabled = false;
+                button.textContent = '立即采集一次';
+            });
+            return;
+        }
         var row = event.target.closest('[data-consume-partition]');
         if (row) {
             consumptionPartitionKey = row.getAttribute('data-consume-partition');
@@ -2167,9 +3230,21 @@
         }
     });
 
+    var topicFilterTimer = null;
+    var groupFilterTimer = null;
+
     document.getElementById('admin-panel-topics').addEventListener('input', function (event) {
         if (event.target.matches('[data-topic-search]')) {
-            filterTopicRows();
+            // 输入做 120ms 防抖：128 行过滤本身很便宜，但没必要每个按键都跑一遍
+            window.clearTimeout(topicFilterTimer);
+            topicFilterTimer = window.setTimeout(filterTopicRows, 120);
+        }
+    });
+
+    document.getElementById('admin-panel-groups').addEventListener('input', function (event) {
+        if (event.target.matches('[data-group-search]')) {
+            window.clearTimeout(groupFilterTimer);
+            groupFilterTimer = window.setTimeout(filterGroupRows, 120);
         }
     });
 
@@ -2382,6 +3457,7 @@
     document.getElementById('page-refresh').addEventListener('click', function () {
         if (!viewAdmin.hidden) {
             var cluster = currentCluster();
+            adminCountdown = 60;
             if (API_MODE && cluster.live) {
                 loadAdminData(cluster, true);
             } else {
@@ -2389,9 +3465,11 @@
             }
         } else if (!viewConfig.hidden) {
             loadMysqlConfig();
+            loadLagConfig();
         } else {
-            renderOverview();
-            renderTopic();
+            resetPageCountdown();
+            invalidateApiCache('');
+            refreshMonitorView(true);
         }
     });
 
@@ -2449,6 +3527,475 @@
         renderAdmin();
     });
 
+    /* ---------------- 采集配置：监控目录（P6 接线） ---------------- */
+    var dirListEl = document.getElementById('dir-list');
+    var dirSummaryEl = document.getElementById('dir-summary');
+    var dirStateEl = document.getElementById('dir-state');
+    var dirFeedbackEl = document.getElementById('dir-feedback');
+    var srcIntervalEl = document.getElementById('src-interval');
+    var dirTestResultEl = document.getElementById('dir-test-result');
+    var dirTestBtn = document.getElementById('dir-test');
+    var DIRS = [];
+    var SOURCE_SUMMARY = null;
+    var dirEditId = null;
+    var dirModalType = 'SFTP';
+    var configTimer = null;
+
+    function esc(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+        });
+    }
+
+    function fmtTime(ms) {
+        if (!ms) {
+            return '—';
+        }
+        var date = new Date(ms);
+        return pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+    }
+
+    function delayText(seconds) {
+        if (seconds == null || seconds < 0) {
+            return '—';
+        }
+        if (seconds < 60) {
+            return seconds + ' 秒';
+        }
+        if (seconds < 3600) {
+            return Math.round(seconds / 60) + ' 分钟';
+        }
+        return Math.round(seconds / 3600) + ' 小时';
+    }
+
+    function dirFeedback(text, ok) {
+        if (!dirFeedbackEl) {
+            return;
+        }
+        dirFeedbackEl.hidden = !text;
+        dirFeedbackEl.textContent = text || '';
+        dirFeedbackEl.className = 'hint config-feedback ' + (ok ? 'ok' : 'warn-text');
+    }
+
+    function dirIcon(type) {
+        var folder = '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>';
+        var remote = '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/>'
+            + '<path d="M7 7h.01M7 17h.01"/>';
+        return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"'
+            + ' stroke-linecap="round" stroke-linejoin="round">' + (type === 'SFTP' ? remote : folder) + '</svg>';
+    }
+
+    function dirState(item) {
+        if (!item.enabled) {
+            return { text: '已暂停', cls: 'off' };
+        }
+        var state = item.state || 'IDLE';
+        if (state === 'ACTIVE') {
+            return { text: '监听中', cls: '' };
+        }
+        if (state === 'SCANNING') {
+            return { text: '扫描中', cls: '' };
+        }
+        if (state === 'AUTH_FAILED') {
+            return { text: '认证失败', cls: 'warn' };
+        }
+        if (state === 'ERROR') {
+            return { text: '异常', cls: 'warn' };
+        }
+        if (state === 'RETRY') {
+            return { text: '重试中', cls: 'warn' };
+        }
+        return { text: '待扫描', cls: '' };
+    }
+
+    function dirCard(item) {
+        var state = dirState(item);
+        var type = item.type || 'SFTP';
+        var tagCls = type === 'SFTP' ? 'sftp' : (type === 'MOUNT' ? 'mount' : 'local');
+        var tagText = type === 'SFTP' ? 'SFTP 拉取' : (type === 'MOUNT' ? '共享挂载' : '本地目录');
+        var error = item.error
+            ? '<span class="warn-text" title="' + esc(item.error) + '">' + esc(String(item.error).slice(0, 60)) + '</span>'
+            : '';
+        return '<div class="dir' + (item.enabled ? '' : ' is-off') + '" data-dir-id="' + esc(item.id) + '">'
+            + '<span class="dir-ico">' + dirIcon(type) + '</span>'
+            + '<div>'
+            + '<div class="dir-name"><b>' + esc(item.name || item.remoteDir) + '</b>'
+            + '<span class="tag ' + tagCls + '">' + tagText + '</span></div>'
+            + '<div class="dir-path" title="' + esc(item.describe || item.remoteDir) + '">'
+            + esc(item.describe || item.remoteDir) + '</div>'
+            + '<div class="dir-meta">'
+            + '<span class="state ' + state.cls + '">' + state.text + '</span>'
+            + '<span>节点 <b>' + esc(item.nodeId || '—') + '</b></span>'
+            + '<span>最近扫描 <b>' + fmtTime(item.lastScanAt) + '</b></span>'
+            + '<span>入库 <b>' + fmt(item.inserted || 0) + '</b> 条</span>'
+            + '<span>文件 <b>' + fmt(item.files || 0) + '</b></span>'
+            + '<span>失败 <b>' + fmt(item.failed || 0) + '</b></span>'
+            + error
+            + '</div>'
+            + '<div class="dir-ops">'
+            + '<button class="btn ghost sm" type="button" data-dir-act="test" data-dir-id="' + esc(item.id) + '">测试连接</button>'
+            + '<button class="btn ghost sm" type="button" data-dir-act="sync" data-dir-id="' + esc(item.id) + '">立即同步</button>'
+            + '</div>'
+            + '</div>'
+            + '<div class="dir-side">'
+            + '<button class="icon-btn" type="button" title="编辑" data-dir-act="edit" data-dir-id="' + esc(item.id) + '">'
+            + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"'
+            + ' stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></button>'
+            + '<button class="icon-btn" type="button" title="' + (item.enabled ? '暂停' : '启用')
+            + '" data-dir-act="toggle" data-dir-id="' + esc(item.id) + '">'
+            + (item.enabled
+                ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 5v14"/><path d="M15 5v14"/></svg>'
+                : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5l11 7-11 7z"/></svg>')
+            + '</button>'
+            + '<button class="icon-btn" type="button" title="删除" data-dir-act="delete" data-dir-id="' + esc(item.id) + '">'
+            + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"'
+            + ' stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5h6v2"/>'
+            + '<path d="M6 7l1 12h10l1-12"/></svg></button>'
+            + '</div>'
+            + '</div>';
+    }
+
+    function renderSourceSummary(summary) {
+        if (!summary) {
+            return;
+        }
+        SOURCE_SUMMARY = summary;
+        var total = Number(summary.total || 0);
+        var active = Number(summary.active || 0);
+        var paused = Number(summary.paused || 0);
+        var error = Number(summary.error || 0);
+        if (dirSummaryEl) {
+            dirSummaryEl.textContent = total
+                ? total + ' 个目录 · ' + active + ' 个监听中 · ' + paused + ' 个已暂停'
+                    + (error ? ' · ' + error + ' 个异常' : '')
+                : '还没有配置监控目录';
+        }
+        if (dirStateEl) {
+            dirStateEl.textContent = error ? error + ' 个异常' : (total ? '扫描线程运行中' : '未配置');
+            dirStateEl.className = 'state' + (error ? ' warn' : (total ? '' : ' off'));
+        }
+        var srcState = document.getElementById('src-state');
+        if (srcState) {
+            srcState.textContent = error ? error + ' 个异常' : (total ? '正常' : '未配置');
+            srcState.className = 'state' + (error ? ' warn' : (total ? '' : ' off'));
+        }
+        if (srcIntervalEl && summary.scanIntervalSec) {
+            srcIntervalEl.value = String(summary.scanIntervalSec);
+        }
+        var srcDirs = document.getElementById('src-dirs');
+        if (srcDirs) {
+            srcDirs.textContent = active + ' 启用' + (paused ? ' · ' + paused + ' 暂停' : '');
+        }
+        var srcFiles = document.getElementById('src-files');
+        if (srcFiles) {
+            srcFiles.textContent = fmt(summary.files || 0) + ' 个';
+        }
+        var srcInserted = document.getElementById('src-inserted');
+        if (srcInserted) {
+            srcInserted.textContent = fmt(summary.inserted || 0) + ' 行';
+        }
+        var srcLast = document.getElementById('src-last');
+        if (srcLast) {
+            srcLast.textContent = fmtTime(summary.lastSuccessAt);
+        }
+        var srcFailed = document.getElementById('src-failed');
+        if (srcFailed) {
+            srcFailed.textContent = fmt(summary.failed || 0);
+            srcFailed.className = summary.failed ? 'warn-text' : 'ok';
+        }
+    }
+
+    function renderDirectories(data) {
+        DIRS = (data && data.items) || [];
+        if (dirListEl) {
+            dirListEl.innerHTML = DIRS.length
+                ? DIRS.map(dirCard).join('')
+                : '<p class="hint">业务程序把统计快照写到本机或远程目录后，点上面「添加监控目录」接入；保存后默认暂停，启用后才开始扫描。</p>';
+        }
+        renderSourceSummary(data);
+        renderOverview();
+    }
+
+    function loadDirectories(callback) {
+        if (!API_MODE) {
+            if (dirListEl) {
+                dirListEl.innerHTML = '<p class="hint">本地预览模式：这里展示的是静态原型，接入后端后显示真实目录。</p>';
+            }
+            if (callback) {
+                callback();
+            }
+            return;
+        }
+        apiGet('/stats/sources', function (data) {
+            renderDirectories(data);
+            if (callback) {
+                callback();
+            }
+        }, function () {
+            dirFeedback('采集状态读取失败，请检查插件后端与 MySQL 连接', false);
+        });
+    }
+
+    function findDir(id) {
+        return DIRS.filter(function (item) { return item.id === id; })[0];
+    }
+
+    function setDirType(type) {
+        dirModalType = type || 'SFTP';
+        Array.prototype.forEach.call(document.querySelectorAll('[data-dir-type]'), function (mode) {
+            mode.classList.toggle('is-active', mode.getAttribute('data-dir-type') === dirModalType);
+        });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-dir-sftp]'), function (field) {
+            field.hidden = dirModalType !== 'SFTP';
+        });
+        syncDirAuth();
+    }
+
+    function syncDirAuth() {
+        var auth = document.getElementById('dir-auth-input').value;
+        var sftp = dirModalType === 'SFTP';
+        Array.prototype.forEach.call(document.querySelectorAll('[data-dir-password]'), function (field) {
+            field.hidden = !sftp || auth !== 'PASSWORD';
+        });
+        Array.prototype.forEach.call(document.querySelectorAll('[data-dir-key]'), function (field) {
+            field.hidden = !sftp || auth !== 'PRIVATE_KEY';
+        });
+    }
+
+    function openDirModal(mode, item) {
+        if (!API_MODE) {
+            notify('当前为本地预览模式，未连接后端接口。');
+            return;
+        }
+        dirEditId = mode === 'edit' && item ? item.id : null;
+        document.getElementById('modal-title').textContent = dirEditId ? '编辑监控目录' : '添加监控目录';
+        document.getElementById('dir-name-input').value = item ? (item.name || '') : '';
+        document.getElementById('dir-node-input').value = item ? (item.nodeId || '') : '';
+        document.getElementById('dir-path-input').value = item ? (item.remoteDir || '') : '';
+        document.getElementById('dir-host-input').value = item ? (item.host || '') : '';
+        document.getElementById('dir-port-input').value = item ? (item.port || 22) : 22;
+        document.getElementById('dir-user-input').value = item ? (item.username || '') : '';
+        document.getElementById('dir-auth-input').value = item ? (item.authType || 'PASSWORD') : 'PASSWORD';
+        document.getElementById('dir-password-input').value = '';
+        document.getElementById('dir-password-input').placeholder = dirEditId
+            ? '已保存，留空表示不修改' : '保存后接口只返回掩码';
+        document.getElementById('dir-key-input').value = item ? (item.privateKeyPath || '') : '';
+        document.getElementById('dir-keypass-input').value = '';
+        document.getElementById('dir-keypass-input').placeholder = dirEditId
+            ? '已保存，留空表示不修改' : '没有可留空';
+        document.getElementById('dir-glob-input').value = item ? (item.glob || '*.json') : '*.json';
+        document.getElementById('dir-interval-input').value = item && item.scanIntervalSec
+            ? String(item.scanIntervalSec) : '0';
+        document.getElementById('dir-format-input').value = item ? (item.format || 'AUTO') : 'AUTO';
+        document.getElementById('dir-counter-input').value = item ? (item.counterMode || 'CUMULATIVE') : 'CUMULATIVE';
+        dirTestResultEl.hidden = true;
+        dirTestBtn.hidden = !dirEditId;
+        setDirType(item ? item.type : 'SFTP');
+        document.getElementById('mask').hidden = false;
+    }
+
+    function dirTestFeedback(data) {
+        var steps = (data && data.steps) || [];
+        var ok = !!(data && data.ok);
+        dirTestResultEl.hidden = false;
+        dirTestResultEl.className = 'test-result' + (ok ? '' : ' is-bad');
+        dirTestResultEl.textContent = (ok ? '连接成功' : '测试未通过') + ' · '
+            + (data && data.message ? data.message : '') + (steps.length ? '（' + steps.join('；') + '）' : '');
+    }
+
+    function runDirTest(id) {
+        dirTestBtn.disabled = true;
+        dirTestBtn.textContent = '测试中…';
+        apiSend('POST', '/directories/' + encodeURIComponent(id) + '/test', null, function (data) {
+            dirTestBtn.disabled = false;
+            dirTestBtn.textContent = '测试连接';
+            dirTestFeedback(data);
+            loadDirectories();
+        }, function () {
+            dirTestBtn.disabled = false;
+            dirTestBtn.textContent = '测试连接';
+            dirTestResultEl.hidden = false;
+            dirTestResultEl.className = 'test-result is-bad';
+            dirTestResultEl.textContent = '测试失败，请检查主机、凭据与目录是否可读';
+        });
+    }
+
+    function saveDirectory() {
+        var body = {
+            name: document.getElementById('dir-name-input').value.trim(),
+            nodeId: document.getElementById('dir-node-input').value.trim(),
+            type: dirModalType,
+            remoteDir: document.getElementById('dir-path-input').value.trim(),
+            host: document.getElementById('dir-host-input').value.trim(),
+            port: Number(document.getElementById('dir-port-input').value) || 22,
+            username: document.getElementById('dir-user-input').value.trim(),
+            authType: document.getElementById('dir-auth-input').value,
+            privateKeyPath: document.getElementById('dir-key-input').value.trim(),
+            glob: document.getElementById('dir-glob-input').value.trim() || '*.json',
+            scanIntervalSec: Number(document.getElementById('dir-interval-input').value) || 0,
+            format: document.getElementById('dir-format-input').value,
+            counterMode: document.getElementById('dir-counter-input').value
+        };
+        // 留空不覆盖已保存的密码/口令
+        var password = document.getElementById('dir-password-input').value;
+        if (password) {
+            body.password = password;
+        }
+        var keypass = document.getElementById('dir-keypass-input').value;
+        if (keypass) {
+            body.privateKeyPassphrase = keypass;
+        }
+        if (!body.name || !body.nodeId || !body.remoteDir) {
+            notify('目录名称、节点标识与目录路径都必须填写');
+            return;
+        }
+        if (body.type === 'SFTP' && !body.host) {
+            notify('SFTP 目录必须填写主机');
+            return;
+        }
+        var path = dirEditId ? '/directories/' + encodeURIComponent(dirEditId) : '/directories';
+        apiSend(dirEditId ? 'PUT' : 'POST', path, body, function () {
+            document.getElementById('mask').hidden = true;
+            loadDirectories();
+            dirFeedback(dirEditId
+                ? '目录已更新，下一轮扫描生效'
+                : '目录已保存（默认暂停）。请点「测试连接」验证通过后再启用。', true);
+        });
+    }
+
+    if (dirListEl) {
+        dirListEl.addEventListener('click', function (event) {
+            var button = event.target.closest('[data-dir-act]');
+            if (!button) {
+                return;
+            }
+            var id = button.getAttribute('data-dir-id');
+            var act = button.getAttribute('data-dir-act');
+            var item = findDir(id);
+            if (!item) {
+                return;
+            }
+            if (act === 'edit') {
+                openDirModal('edit', item);
+                return;
+            }
+            if (act === 'toggle') {
+                apiSend('POST', '/directories/' + encodeURIComponent(id) + '/enable',
+                    { enabled: !item.enabled }, function () {
+                        loadDirectories();
+                        dirFeedback(item.enabled ? '已暂停该目录' : '已启用该目录，下一轮扫描开始读取', true);
+                    });
+                return;
+            }
+            if (act === 'test') {
+                button.disabled = true;
+                apiSend('POST', '/directories/' + encodeURIComponent(id) + '/test', null, function (data) {
+                    button.disabled = false;
+                    dirFeedback((data.ok ? '连接成功' : '测试未通过') + '：' + (data.message || '')
+                        + (data.samplePath ? ' · ' + data.samplePath : ''), !!data.ok);
+                }, function () {
+                    button.disabled = false;
+                });
+                return;
+            }
+            if (act === 'sync') {
+                button.disabled = true;
+                button.textContent = '同步中…';
+                apiSend('POST', '/directories/' + encodeURIComponent(id) + '/sync', null, function (data) {
+                    button.disabled = false;
+                    button.textContent = '立即同步';
+                    dirFeedback('同步完成：' + (data.files || 0) + ' 个文件，写入 ' + (data.inserted || 0) + ' 行'
+                        + (data.error ? '，错误：' + data.error : ''), !data.error);
+                    loadDirectories();
+                }, function () {
+                    button.disabled = false;
+                    button.textContent = '立即同步';
+                });
+                return;
+            }
+            if (act === 'delete') {
+                if (!window.confirm('删除目录「' + (item.name || item.remoteDir) + '」？\n已入库的数据与文件游标会保留。')) {
+                    return;
+                }
+                apiSend('DELETE', '/directories/' + encodeURIComponent(id), null, function () {
+                    loadDirectories();
+                    dirFeedback('目录已删除', true);
+                });
+            }
+        });
+    }
+
+    Array.prototype.forEach.call(document.querySelectorAll('[data-dir-type]'), function (mode) {
+        mode.addEventListener('click', function () {
+            setDirType(mode.getAttribute('data-dir-type'));
+        });
+    });
+
+    document.getElementById('dir-auth-input').addEventListener('change', syncDirAuth);
+    document.getElementById('dir-save').addEventListener('click', saveDirectory);
+    dirTestBtn.addEventListener('click', function () {
+        if (dirEditId) {
+            runDirTest(dirEditId);
+        }
+    });
+
+    if (srcIntervalEl) {
+        srcIntervalEl.addEventListener('change', function () {
+            var value = Number(srcIntervalEl.value);
+            apiSend('PUT', '/config', { scanIntervalSec: value }, function () {
+                var fb = document.getElementById('src-feedback');
+                fb.hidden = false;
+                fb.className = 'hint config-feedback ok';
+                fb.textContent = '全局扫描间隔已改为 ' + value + ' 秒，下一轮扫描生效';
+                loadDirectories();
+            }, function () {
+                loadDirectories();
+            });
+        });
+    }
+
+    var srcRefreshBtn = document.getElementById('src-refresh');
+    if (srcRefreshBtn) {
+        srcRefreshBtn.addEventListener('click', function () {
+            srcRefreshBtn.disabled = true;
+            srcRefreshBtn.textContent = '刷新中…';
+            var fb = document.getElementById('src-feedback');
+            apiSend('POST', '/stats/refresh', null, function (data) {
+                srcRefreshBtn.disabled = false;
+                srcRefreshBtn.textContent = '立即刷新';
+                var summary = data.summary || {};
+                fb.hidden = false;
+                fb.className = 'hint config-feedback ' + (summary.error ? 'warn-text' : 'ok');
+                fb.textContent = '已重扫 ' + (summary.active || 0) + ' 个目录，写入 '
+                    + fmt(summary.inserted || 0) + ' 行'
+                    + (summary.error ? '，' + summary.error + ' 个目录异常' : '');
+                loadDirectories();
+            }, function () {
+                srcRefreshBtn.disabled = false;
+                srcRefreshBtn.textContent = '立即刷新';
+                loadDirectories();
+            });
+        });
+    }
+
+    function stopConfigRefresh() {
+        if (configTimer) {
+            window.clearInterval(configTimer);
+            configTimer = null;
+        }
+    }
+
+    function startConfigRefresh() {
+        stopConfigRefresh();
+        configTimer = window.setInterval(function () {
+            if (viewConfig.hidden) {
+                stopConfigRefresh();
+                return;
+            }
+            loadDirectories();
+        }, 15000);
+    }
+
     /* ================= 视图切换 ================= */
     var tabs = Array.prototype.slice.call(document.querySelectorAll('[data-tab]'));
     var VIEWS = { overview: viewOverview, admin: viewAdmin, config: viewConfig, topic: viewTopic };
@@ -2466,12 +4013,22 @@
             renderTopic();
         }
         if (name === 'admin') {
+            stopPageAutoRefresh();
             renderAdmin();
         } else {
             stopAdminAutoRefresh();
         }
         if (name === 'config') {
+            stopPageAutoRefresh();
             loadMysqlConfig();
+            loadLagConfig();
+            loadDirectories();
+            startConfigRefresh();
+        } else {
+            stopConfigRefresh();
+        }
+        if (name !== 'admin' && name !== 'config') {
+            startPageAutoRefresh();
         }
     }
 
@@ -2497,6 +4054,15 @@
         topicKey = link.getAttribute('data-topic');
         showView('topic');
     });
+
+    var failFilter = document.getElementById('topic-fail-filter');
+    if (failFilter) {
+        failFilter.addEventListener('click', function () {
+            overviewFailOnly = !overviewFailOnly;
+            failFilter.classList.toggle('is-active', overviewFailOnly);
+            applyOverviewFailFilter();
+        });
+    }
 
     /* ================= 节点（数据源）切换 ================= */
     function syncNodeControls() {
@@ -2570,7 +4136,7 @@
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-open-dialog]'), function (button) {
         button.addEventListener('click', function () {
-            mask.hidden = false;
+            openDirModal('create');
         });
     });
     Array.prototype.forEach.call(document.querySelectorAll('[data-close-dialog]'), function (button) {
@@ -2593,14 +4159,50 @@
     });
 
     /* ================= 初始化 ================= */
+    function initAccessibility() {
+        Array.prototype.forEach.call(document.querySelectorAll('th'), function (th) {
+            if (!th.getAttribute('scope')) {
+                th.setAttribute('scope', 'col');
+            }
+        });
+        Array.prototype.forEach.call(document.querySelectorAll('.chart-box, #chart-topic, #consume-chart'), function (chart) {
+            chart.setAttribute('role', 'img');
+            if (!chart.getAttribute('aria-label')) {
+                chart.setAttribute('aria-label', '监控趋势图，数据同时以表格形式展示');
+            }
+        });
+        Array.prototype.forEach.call(document.querySelectorAll('.icon-btn'), function (button) {
+            if (!button.getAttribute('aria-label') && button.getAttribute('title')) {
+                button.setAttribute('aria-label', button.getAttribute('title'));
+            }
+        });
+        /* 目录列表等异步渲染会晚于这里插入图标按钮，监听新增节点补 aria-label */
+        if (typeof MutationObserver !== 'undefined') {
+            new MutationObserver(function () {
+                Array.prototype.forEach.call(document.querySelectorAll('.icon-btn'), function (button) {
+                    if (!button.getAttribute('aria-label') && button.getAttribute('title')) {
+                        button.setAttribute('aria-label', button.getAttribute('title'));
+                    }
+                });
+            }).observe(document.body, { childList: true, subtree: true });
+        }
+        if (drawerMask) {
+            drawerMask.setAttribute('role', 'dialog');
+            drawerMask.setAttribute('aria-modal', 'true');
+            drawerMask.setAttribute('aria-labelledby', 'drawer-title');
+        }
+    }
+
+    initAccessibility();
     syncRangeButtons();
     syncSeriesButtons();
     syncNodeControls();
+    loadDirectories();
     renderOverview();
     renderTopic();
 
     if (params.get('dialog') === 'add') {
-        mask.hidden = false;
+        openDirModal('create');
     }
     if (params.get('dialog') === 'cluster') {
         openClusterModal(null);
@@ -2647,3 +4249,4 @@
         }
     });
 })();
+

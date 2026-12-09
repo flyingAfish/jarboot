@@ -8,8 +8,10 @@
 | 插件标识 | `kafka-monitor-plugin` |
 | 页面入口 | `/{JARBOOT_HOME}/fe/kafka-monitor-plugin/index.html` |
 | 接口前缀 | `/api/jarboot/plugin-kafka` |
-| 原型 | `docs/prototype/index.html`，截图见 `docs/prototype/shots/` |
+| 原型 | `docs/prototype/index.html`，截图见 `docs/shots/`（原型与实测截图统一放一处） |
 | 状态 | 已并入真实快照 JSON、MySQL 8.0、消费者组下拉、Admin 快照边界；剩余待确认项见第 16.1 节 |
+
+> 说明：文档中的 `192.0.2.x` 为 RFC 5737 测试地址，`test.topic.*` 为测试 Topic；`127.0.0.1` 为本地回环，`__consumer_offsets` 为 Kafka 系统 Topic，保留原名。
 
 ---
 
@@ -32,7 +34,7 @@ Kafka 业务程序以高可用方式部署在两台机器上，两台运行同�
 3. **节点视角**：同一套程序的两台机器分别上报，支持“全部节点 / 单节点”切换，能看出 rebalance 后的消费归属。
 4. **SFTP 为主**：跨机器采集默认走 SFTP，不要求共享存储；同时保留本机目录、共享挂载和 Jarboot 节点模式。
 5. **Kafka Admin 只读**：支持多集群切换，查看 Broker、Topic、分区副本、消费者组、成员分配、Topic 配置，以及分区消费进度和消费延迟趋势。
-6. **工程可落地**：配置可持久化、密码脱敏、采集可恢复、查询有索引、异常可观测；只依赖现有 MySQL，不引入 Redis/ES/消息队列。
+6. **工程可落地**：配置可持久化、密码掩码、采集可恢复、查询有索引、异常可观测；只依赖现有 MySQL，不引入 Redis/ES/消息队列。
 
 ### 1.3 非目标
 
@@ -64,7 +66,7 @@ Kafka 业务程序以高可用方式部署在两台机器上，两台运行同�
 | D16 | Lag 采集模式支持 `PRIMARY_PER_TOPIC` 与 `ALL_ACTIVE`；ALL_ACTIVE 不截断组数，但要做容量提示和二次确认 |
 | D17 | 已确认插件数据库只支持 MySQL 8.0，不使用宿主 Derby |
 | D18 | 计数语义已确认：`produceSuccess`、`consumeSuccess`、`produceFail` 三张 map 都是**当天累计值**，统一按 `CUMULATIVE` 做差入库 |
-| D19 | `ｆｆ.user.active.summary` 已确认是**脱敏占位**；解析器原样保留并告警，不转半角、不合并 |
+| D19 | `ｆｆ.user.active.summary` 已确认是**测试占位**；解析器原样保留并告警，不转半角、不合并 |
 
 ---
 
@@ -170,7 +172,7 @@ Admin 链路（独立）：
 | 模块 | 职责 | 关键类（建议） |
 | --- | --- | --- |
 | 插件入口 | 启动初始化、注册调度、关闭资源 | `KafkaMonitorPlugin` |
-| 配置 | 读写 `config.json`、加密/脱敏、校验 | `PluginConfigStore`、`ConfigCrypto` |
+| 配置 | 读写 `config.json`、加密/掩码、校验 | `PluginConfigStore`、`ConfigCrypto` |
 | 采集源 | 枚举文件、读取增量、游标恢复 | `FileSource`、`LocalFileSource`、`SftpFileSource`、`MountFileSource` |
 | 解析 | 快照识别、map 展开、累计差/增量、时间归一、坏对象统计 | `SnapshotParser`、`CounterNormalizer`、`TopicSample` |
 | 入库 | 批量 upsert、计数状态、事务、保留清理 | `IngestService`、`SampleRepository`、`CounterStateRepository` |
@@ -223,7 +225,7 @@ Admin 链路（独立）：
 
 ### 4.2 快照格式 v1
 
-用户提供的真实样例（脱敏）：
+用户提供的业务样例：
 
 ```json
 {
@@ -231,11 +233,11 @@ Admin 链路（独立）：
   "updateTime": "2026-11-18 09:20:36",
   "updateTs": 1794964836688,
   "consumeSuccess": {
-    "yyy.user.active.summary": 2039,
+    "fun.user.active.summary": 2039,
     "ｆｆ.user.active.summary": 2039
   },
   "produceSuccess": {
-    "yyy.user.active.summary": 2039,
+    "fun.user.active.summary": 2039,
     "ｆｆ.user.active.summary": 2039
   },
   "produceFail": {}
@@ -244,7 +246,7 @@ Admin 链路（独立）：
 
 一个对象展开为“Topic 数”条分钟记录；上例展开为 2 条。`produceFail` 与两张成功 map 完全同语义：都是当天累计；为空表示所有 Topic 的失败数为 0，不代表没有 Topic。
 
-样例中的 `2039` 已确认是**当天累计值**；`ｆｆ.user.active.summary` 已确认是**脱敏占位**，不是真实 Kafka Topic 名。
+样例中的 `2039` 已确认是**当天累计值**；`ｆｆ.user.active.summary` 已确认是**测试占位**，不是真实 Kafka Topic 名。
 
 ### 4.3 字段说明
 
@@ -260,9 +262,9 @@ Admin 链路（独立）：
 
 Topic 键规则：
 
-- 原样保留，**不做全角转半角、不去空格、不转小写**；`ｆｆ.user.active.summary` 与 `yyy.user.active.summary` 是两个不同键。
+- 原样保留，**不做全角转半角、不去空格、不转小写**；`ｆｆ.user.active.summary` 与 `fun.user.active.summary` 是两个不同键。
 - 长度上限 249 字符；含控制字符、空字符串的键丢弃并计数。
-- 样例里的全角键已确认是**脱敏占位**；解析器仍原样保留并记录 `INVALID_TOPIC_KEY` 告警，**不做全角转半角、不合并**。生产数据必须替换为合法 ASCII Topic，否则监控页能看到、Admin 页永远匹配不到。
+- 样例里的全角键已确认是**测试占位**；解析器仍原样保留并记录 `INVALID_TOPIC_KEY` 告警，**不做全角转半角、不合并**。生产数据必须替换为合法 ASCII Topic，否则监控页能看到、Admin 页永远匹配不到。
 
 ### 4.4 计数语义：当天累计（已确认）
 
@@ -366,7 +368,7 @@ Topic 键规则：
   "type": "SFTP",
   "enabled": true,
   "nodeId": "node-1",
-  "host": "10.20.8.31",
+  "host": "192.0.2.31",
   "port": 22,
   "username": "kafka",
   "authType": "PRIVATE_KEY",
@@ -740,11 +742,11 @@ Topic 明细 4 张卡：
 | --- | --- |
 | Log End Offset | `ListOffsets` 取分区最新 offset |
 | Committed Offset | 指定消费者组在该分区的已提交 offset |
-| Lag | `max(0, logEnd - committed)`；没有提交位点时 Lag = `logEnd`，并标记“无提交位点” |
+| Lag | `max(0, logEnd - committed)`；没有提交位点时**不写库、不伪造 0**，页面标“无提交位点” |
 | 总 Lag | 该 Topic 在所选组下所有分区 Lag 之和 |
 | 最大分区 Lag | 所有分区 Lag 的最大值及分区号 |
-| 消费速率 | `Δcommitted / Δt`，取最近两个采集点；不足两个点显示 `—` |
-| 分区状态 | `lag > 5000` 标“落后”，否则“正常”；阈值可配置 |
+| 消费速率 | `Δcommitted / Δt`，与同组同分区上一个采集点比较，取不到上个点时为 0 |
+| 分区状态 | `lag > 5000` 标“落后”，否则“正常”；阈值首版固定，后续可配置（P4） |
 
 **Topic 消费情况必须绑定消费者组。** 同一个 Topic 可能被多个组消费，Lag 不同。设计上：
 
@@ -755,7 +757,7 @@ Topic 明细 4 张卡：
 
 ### 7.7 趋势与 Top N
 
-- 时间范围：起止时间可选，支持 `00:00:00`–`23:59:59` 秒级；默认 `00:00:00` 至当前时刻。
+- 时间范围：起止时间可选，支持 `00:00:00`–`23:59:59` 秒级；默认 `00:00:00` 至 `23:59:59`，即当天全天窗口。
 - 采样点：按时间跨度自动降密：
   - ≤ 2 小时：1 分钟；
   - 2–6 小时：2 分钟；
@@ -800,7 +802,7 @@ Topic 明细 4 张卡：
     "kafkaClusterId": "kafka-prod-east",
     "controllerId": 1,
     "brokers": [
-      {"id": 1, "host": "10.20.8.11", "port": 9092, "rack": "az-a", "controller": true,
+      {"id": 1, "host": "192.0.2.11", "port": 9092, "rack": "az-a", "controller": true,
        "leaderCount": 512, "replicaCount": 1536, "status": "UP"}
     ]
   },
@@ -867,7 +869,7 @@ Topic 明细 4 张卡：
 - `PLAINTEXT`：无认证。
 - `SASL_PLAINTEXT` / `SASL_SSL`：`saslMechanism` = `PLAIN` / `SCRAM-SHA-256` / `SCRAM-SHA-512`；用户名、密码。
 - `SSL`：truststore 路径/密码；可选 keystore（双向认证）；默认 `ssl.endpoint.identification.algorithm=https`，如内网证书主机名不匹配，需管理员显式关闭并在页面标风险。
-- 所有密码/口令 AES 加密，接口脱敏。
+- 所有密码/口令 AES 加密，接口掩码。
 
 `AdminClientPool` 规则：
 
@@ -899,6 +901,15 @@ Topic 明细 4 张卡：
 - 选择单 Topic 后：成员分配只显示该 Topic 的分区；分区 Lag 表只显示该 Topic；顶部“筛选内 Lag”同步更新。
 - 不筛选时：成员分配显示“Topic#partition · +N Topic”，Lag 表显示全部订阅 Topic。
 - 筛选只影响展示，不改变底层数据。
+
+**节点（数据源）维度**：
+
+业务程序以高可用方式部署在两台机器上，两机共用同一个消费者组，Kafka 会在 rebalance 时把它们消费的分区互换。因此：
+
+- 同一个 Topic + 同一个组的 Lag 是**组级**的，不会因为某台机器在消费而改变；页面按组查询即可拿到全量分区进度。
+- 消费页保留“节点/数据源”维度，用于回答“这个分区当前被哪台机器消费、这台机器消费多少”。节点数据来自业务快照文件里的 `node`（或目录/主机标签），与 Lag 采集分开存储。
+- 切节点后：KPI 的“消费速率/消费条数”按节点过滤；分区进度与延迟曲线仍按组展示（曲线不按节点拆分，避免 rebalance 造成断线）。
+- 没有节点数据时（业务程序不上报 partitions）节点下拉只显示“全部节点”，不做假拆分。
 
 ### 8.7 Kafka ACL 要求
 
@@ -939,7 +950,7 @@ Admin 只读也需要最小权限。部署前确认账号具备：
 | GET | `/stats/topics?from=&to=&node=&keyword=&page=&pageSize=&sort=` | Topic 列表分页 |
 | GET | `/stats/topics/{topic}?from=&to=&node=` | 单 Topic KPI、速率序列、分钟明细首屏 |
 | GET | `/stats/topics/{topic}/minutes?from=&to=&node=&page=&pageSize=` | 分钟明细分页 |
-| GET | `/stats/sources` | 目录运行状态（脱敏） |
+| GET | `/stats/sources` | 目录运行状态（凭据掩码） |
 | POST | `/stats/refresh` | 触发一次采集（管理员），返回任务状态 |
 
 `/stats/overview` 响应示例：
@@ -973,9 +984,13 @@ Admin 只读也需要最小权限。部署前确认账号具备：
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/config` | 全局配置（密码脱敏） |
-| PUT | `/config` | 修改扫描间隔、Lag 频率/模式、保留天数（管理员） |
-| GET | `/config/database` | MySQL 连接信息（密码脱敏） |
+| GET | `/config` | 全局配置（密码掩码） |
+| PUT | `/config` | 修改扫描间隔（Lag 频率/模式请用 `/config/lag`）（管理员） |
+| GET | `/config/lag` | 分区消费进度采集状态：enabled、intervalSeconds、mode、retentionDays、hourRetentionDays、running、nextRunAt、lastRunAt、lastAggregateAt、lastCleanupAt、lastError、lastRun、table{rows,lastPartitions,lastGroups,lastCollectTime,hourRows}、liveClusters、options |
+| PUT | `/config/lag` | 修改抓取频率（30/60/120/300）、Lag 模式（PRIMARY_PER_TOPIC/ALL_ACTIVE）、保留天数；保存后立即重排下一轮，不重启 |
+| GET | `/lag/status` | 采集器运行状态（与 `/config/lag` 同一状态源，供页面轮询） |
+| POST | `/lag/collect` | 立即采集一次，返回 rows/clusters/samples/skipped/durationMs/errors；正在跑时返回 `busy=true` |
+| GET | `/config/database` | MySQL 连接信息（密码掩码） |
 | PUT | `/config/database` | 修改 MySQL 连接（管理员，密码留空不改） |
 | POST | `/config/database/test` | 测试 MySQL 连接与建表权限，不保存 |
 | POST | `/config/database/reinit` | 重新执行建表/迁移（管理员，幂等） |
@@ -1000,7 +1015,7 @@ Admin 只读也需要最小权限。部署前确认账号具备：
     "updateTs": 1794964836688,
     "updateTime": "2026-11-18 09:20:36",
     "topics": 2,
-    "firstTopic": "yyy.user.active.summary",
+    "firstTopic": "fun.user.active.summary",
     "produced": 2039,
     "consumed": 2039
   },
@@ -1024,10 +1039,10 @@ Admin 只读也需要最小权限。部署前确认账号具备：
 | GET | `/admin/clusters/{id}/groups?keyword=&state=&topic=&page=&pageSize=` | 消费者组分页；`topic` 用于筛出订阅该 Topic 的组 |
 | GET | `/admin/clusters/{id}/groups/{group}?topic=` | 单组详情/成员/分区 Lag（抽屉） |
 | GET | `/admin/clusters/{id}/consumption/{topic}/partitions?group=` | 分区消费进度（最新快照，读库） |
-| GET | `/admin/clusters/{id}/consumption/{topic}/trend?group=&from=&to=&partitions=&topN=&showAll=` | Lag 趋势 |
-| POST | `/admin/clusters/{id}/consumption/{topic}/collect-now?group=` | 立即抓取一次（只写插件数据库，不写 Kafka） |
+| GET | `/admin/clusters/{id}/consumption/{topic}/trend?group=&from=&to=&partitions=&topN=&showAll=` | 消费延迟趋势 |
+| POST | `/lag/collect` | 全局立即采集一次（只写插件数据库，不写 Kafka）；集群/组按当前配置选择 |
 
-> `collect-now` 属于本地采集动作，不改变 Kafka 状态；仍需管理员权限并记录审计。
+> `POST /lag/collect` 属于本地采集动作，不改变 Kafka 状态；仍需管理员权限并记录审计。它不按单个 Topic 触发，采集完由前端按当前 Topic/组过滤展示。
 
 `GET /snapshot` 说明：
 
@@ -1064,7 +1079,7 @@ Admin 只读也需要最小权限。部署前确认账号具备：
   "state": "Stable",
   "coordinator": 3,
   "members": [
-    {"memberId": "consumer-1-...", "clientId": "etl-1", "host": "/10.20.8.31",
+    {"memberId": "consumer-1-...", "clientId": "etl-1", "host": "/192.0.2.31",
      "assignments": [{"topic": "user-behavior", "partitions": [0,1,2]}]}
   ],
   "subscriptions": ["user-behavior", "clickstream-raw", "order-events"],
@@ -1340,17 +1355,26 @@ Admin 二级 Tab：
 ### 11.6 Lag 采集
 
 ```text
-每 N 秒（默认 60）
-  → 遍历启用的 Admin 集群
-  → AdminClient.listConsumerGroups
-  → 按 lagGroupMode 选组：PRIMARY_PER_TOPIC 每 Topic 一个主组；ALL_ACTIVE 全部活跃组
-  → listConsumerGroupOffsets(group)
-  → listOffsets(所有分区)
-  → 计算 lag，批量写 kafka_partition_lag
-  → 更新内存最新快照，供消费页秒开
+调度线程 kafka-lag-1（单线程，不占用监控解析线程）
+  启动 5s 后首跑 → 每 intervalSeconds（默认 60，可选 30/60/120/300）自调度
+  → 只遍历 source_type = LIVE 的集群（DEMO 种子集群不采集）
+  → AdminClient.listTopics(listInternal=false)
+  → listConsumerGroups（5s 超时）
+  → 按 Lag 模式选组：
+      PRIMARY_PER_TOPIC 每个 Topic 取订阅它、且 SUM(lag) 最大的组
+      ALL_ACTIVE        全部活跃组，按业务 Topic 过滤位点
+  → 每个组 describeConsumerGroups（5s）推导订阅 Topic（3.6.1 无 subscribedTopics()）
+  → listConsumerGroupOffsets（5s）
+  → 逐分区取 log end offset：ListOffsetsResult.partitionResult(tp).get(1s × 分区数)
+      不用 all()，避免单个离线分区把整批拖到 12s 超时
+  → lag = max(0, logEnd - committed)，collect_time 按 interval 对齐
+  → 批量写 kafka_partition_lag（500 行一批 INSERT IGNORE）
+  组接口失败 / 无组 / 组无提交位点：只记 warning，不写 0 行
+  → 每小时第 5 分钟把上一小时明细聚合进 kafka_partition_lag_hour
+  → 每天 03:10 清理超过 retentionDays 的明细与超过 hourRetentionDays 的小时表
 ```
 
-失败：单集群失败不影响其他集群；连续失败 3 次在集群列表标红；不删除历史数据。
+失败与降级：单集群失败不影响其他集群，错误记入 `kafka_plugin_meta.lag_last_run` 与配置接口 `lastError`；历史数据不删除。手动“立即采集”走同一采集器，重复触发返回 `busy=true`。
 
 ### 11.7 集群编辑/删除
 
@@ -1390,7 +1414,7 @@ Admin 二级 Tab：
 
 - 认证：沿用 Jarboot JWT Cookie；写接口要求 `ROLE_ADMIN`。
 - 授权：Admin 只读接口对所有登录用户开放；目录/集群/频率修改仅管理员。
-- 凭据：AES 加密；日志、异常、接口响应全部脱敏；前端不把密码写 localStorage。
+- 凭据：AES 加密；日志、异常、接口响应全部掩码；前端不把密码写 localStorage。
 - SFTP：默认严格 host key；私钥文件权限校验（POSIX 600）；禁止把私钥内容存 JSON。
 - MySQL：独立最小权限账号，密码 AES 加密；连接串不回显密码；禁止 `LOAD DATA LOCAL INFILE`。
 - Kafka：优先 TLS；SASL 密码不落日志；`AdminClient` 的 `client.id` 带插件前缀，便于审计。
@@ -1609,7 +1633,7 @@ plugins/kafka-monitor-plugin/
 - [ ] 真实快照样例能解析出 2 个 Topic，`produceFail` 为空时失败数为 0；有失败数据时与成功 map 按同一累计逻辑做差。
 - [ ] `CUMULATIVE` 模式首次快照不产生曲线尖峰，第二份快照开始产生增量；`DELTA` 模式直接入库。
 - [ ] 采集配置默认 SFTP，支持本机/共享挂载；添加目录可测试连接、选择格式与计数模式。
-- [ ] MySQL 连接可配置、可测试；密码脱敏；连不上时插件降级但不拖垮 Server。
+- [ ] MySQL 连接可配置、可测试；密码掩码；连不上时插件降级但不拖垮 Server。
 - [ ] 分区消费进度抓取频率可配置，落库 MySQL，修改后不重启生效。
 - [ ] Admin 只读；集群可新增/编辑/删除；删除只删本地配置；删除最后一个显示空态。
 - [ ] Admin 快照只含集群摘要，Topics/Groups 列表分页加载；进入/切集群拉一次，激活期间 60 秒刷新。
@@ -1622,6 +1646,8 @@ plugins/kafka-monitor-plugin/
 - [ ] 消费延迟趋势时间范围可选到秒，非法起止自动纠正。
 - [ ] 空态、错误态、权限不足、集群不可达都有明确提示，不显示假数据。
 
+> P0–P3 的实际验收结果与遗留限制见 §17「实施记录」。
+
 ---
 
 ## 15. 实施计划
@@ -1633,6 +1659,8 @@ plugins/kafka-monitor-plugin/
 | P2 Admin 基础 | 集群 CRUD、AdminClientPool、快照、Broker/Topic/Group 列表、Topic/Group 抽屉、消费者组下拉 | Admin 只读可用 |
 | P3 消费与 Lag | Lag 采集、ALL_ACTIVE、分区进度、趋势、组选择、Top N、时间范围、保留清理 | 消费页完整 |
 | P4 加固 | 权限/审计、容量保护、错误态、测试、打包、README、截图更新 | 可交付 |
+| P5 文件采集 | 本机/SFTP 源、游标、快照解析、累计差入库、目录 CRUD/测试/同步接口 | 监控数据改为真实来源 |
+| P6 配置页接线 | 目录卡/运行状态卡/添加弹窗接真实接口，启停/测试/同步/编辑/删除可用，概览采集 KPI 读真实汇总 | 采集配置可在页面上完成 |
 
 依赖关系：P1 不依赖 Admin；P2 不依赖 Lag 明细；P3 依赖 P2 的集群配置和 AdminClientPool。P0 需要先拿到 MySQL 库名、账号和建库权限；没有库时只能做页面壳，不能验收采集。
 
@@ -1657,11 +1685,589 @@ plugins/kafka-monitor-plugin/
 | ALL_ACTIVE 组数过多 | Lag 采集放大 | 开启前估算、>8 组建议 5 分钟并二次确认、不静默截断 |
 | 累计计数回退/跨天 | 曲线尖峰或负数 | `counter_state` 基线、回退按重置处理、跨天首快照只建基线 |
 | 业务程序重复写同一快照 | 数据重复/偏大 | `updateTs` 幂等、状态表、同分钟多快照累加 |
-| 全角/非法 Topic 键 | 监控页有、Admin 匹配不到 | 样例已确认是脱敏占位；解析器原样保留并记录 `INVALID_TOPIC_KEY` 告警，要求生产数据输出合法 ASCII Topic |
+| 全角/非法 Topic 键 | 监控页有、Admin 匹配不到 | 样例已确认是测试占位；解析器原样保留并记录 `INVALID_TOPIC_KEY` 告警，要求生产数据输出合法 ASCII Topic |
 | SFTP 网络抖动 | 采集延迟 | 游标、退避、断点续读、状态可见 |
 | Kafka 版本差异 | 部分 API 不支持 | 以 2.6 为基线，启动时探测，降级字段显示 `—` |
 | 两台机器 rebalance 重叠 | 集群合计短暂偏大 | 文档说明；不做分区级去重，Admin 分区 Lag 为准 |
 | 密码迁移 | 换机后无法解密 | 文档明确重新输入；配置备份不含可用密钥 |
+
+---
+
+## 17. 实施记录（P0–P10）
+
+### 17.1 已落地能力
+
+| 阶段 | 状态 | 实测结论 |
+| --- | --- | --- |
+| P0 骨架 | 完成 | Jarboot 3.4.0 插件可加载，9899 正常；MySQL 5.5.49 建表 v4 通过 |
+| P1 采集 | 页面与查询完成、文件采集待做（2026-12-08 更正） | 当时只有监控页/查询与 mock 种子，`SourceScanner`/`SftpFileSource`/`SnapshotParser` 与游标表均未实现；真实文件采集在 P5 补齐 |
+| P2 Admin | 完成 | hadoop02 实测 3 brokers / 14 topics / 107 partitions；Topic 抽屉懒加载；集群增删改、测试连接可用 |
+| P3 消费与 Lag | 完成 | 采集器按 60 秒真实抓取并写 `kafka_partition_lag`；消费页分区进度/趋势/组选择/节点/Top N/显示全部/时间范围均可用；配置页采集卡片可编辑并立即重排 |
+| P4 加固 | 完成 | 写接口挂权限+审计（实测审计记录落库）；`/status` 与 `/config/lag` 返回容量水位；ALL_ACTIVE 超阈值 4005 二次确认；趋势查询 7 天/128 分区护栏；MySQL 降级 30 秒自愈；9 个单测通过 |
+| P5 文件采集 | 完成（2026-12-08） | 本机目录与 SFTP（JSch）读文件、游标续读、快照解析、累计差入库、目录 CRUD/测试连接/手动同步/立即刷新接口全部实现；hadoop01 SFTP 实测通过，15 个单测通过。详见 §17.7 |
+| P6 配置页接线 | 完成（2026-12-08） | 目录卡、运行状态卡、添加/编辑弹窗全部改为真实接口；测试连接/立即同步/编辑/启停/删除可用；概览第 4 张 KPI 读 `/stats/sources` 汇总。详见 §17.8 |
+| P7 业务目录与列表 | 完成（2026-12-09） | 六目录 54 文件、15.2 万分钟行入库；Admin 列表全量翻页、轻字段、抽屉缓存与 60 秒刷新不打扰。详见 §17.9、§17.10 |
+| P8 指标口径 | 完成（2026-12-09） | 窗口累计/均速/真实环比、逐分钟失败与延迟、缺口断线、延迟横幅、批量 LEO、游标 7 天清理。详见 §17.11 |
+| P9 真实数据 | 完成（2026-12-09） | 六目录 54 文件补到 20:57；清理演示节点/Topic/集群；页面锚点、最后更新、默认 Topic 全部切真实数据。详见 §17.12 |
+| P10 Topic 明细与曲线交互 | 完成（2026-12-09） | 分钟明细显示窗口内全部 60 分钟并可滚动；新增累计生产/累计消费两列；曲线圆点与提示框跟随鼠标；资源版本号避免旧缓存。详见 §17.13 |
+
+### 17.2 验证方法与结果
+
+- 采集链路：`Lag 采集完成 mode=PRIMARY_PER_TOPIC clusters=1 groups=0 partitions=0 rows=0 cost=485ms`，`hadoop02` 的消费者组接口已不再超时（早期 broker-1 `advertised.listeners=localhost` 的问题已消失）。
+- 有数据链路：临时向 `kafka_partition_lag` 写入 4 分区 × 6 分钟点后，`/partitions` 返回 4 行进度，`/trend` 返回 4 条 series，页面 KPI 与曲线正常；验证后临时行已删除（当前该集群 0 行，页面显示“无提交位点”空态）。
+- 单分区：`?cpartition=2` 只画 P2 一条曲线，标题提示“仅看 P2”。
+- 全部分区：`?showAll=1` 画全部曲线；DEMO 集群 48 分区实测 48 条曲线、图例 `P0…P7 +40`。
+- 配置接口：`PUT /config/lag`（120 秒 + ALL_ACTIVE → 60 秒 + PRIMARY_PER_TOPIC）立即改 `nextRunAt`；`POST /lag/collect` 单次返回 `durationMs/rows/errors`，重复触发有 `busy` 保护。
+- 空态：删除数据后消费页显示“该 Topic 还没有 Lag 采集数据”，说明“没有提交位点时采集会跳过，而不是写入 0”，并给“立即采集一次”入口。
+
+### 17.2.1 真实 Kafka 数据联调（2026-12-08）
+
+- 测试 Topic：`it-lag-topic`（4 分区、RF 1，由联调脚本创建，`retention.ms=1h`）。
+- 负载脚本：生产 20 条/秒；`test_group_live` 组内 2 个消费者（模拟双机 HA 部署），每条 150ms、手动提交位点。
+- 结果：采集器每 60 秒写入 4 个分区，单次 4 行；消费页 KPI 总 Lag 13,605 条、消费速率 9 条/秒、最大分区 Lag 4,326（P1），分区进度 4 行，趋势 4 条曲线、22 个采样点（P0 从 19:59 起、P1 从 20:03 起，缺失点断线不插值）。
+- 修复的缺陷：各分区采样点数量不一致时，原实现按第一条序列长度取末点导致 `undefined`，整张图渲染中断；改为按时间戳并集对齐、缺失点画断点，单分区面积填充与末端数值保持不变。
+- 修复的缺陷：消费者组列表/详情的 Lag 全为 0。批次 2 的快照为避开离线分区阻塞，只按 Topic 预置 `logEnds` 的分区键、值留空；`buildGroups` 原来只判断“键不存在”，所以永远不触发补取，计算时 `logEnd` 取 0。改为按“值为空”判定，并只对该组位点涉及的分区逐个（单分区超时 1 秒起）调用 `listOffsets(latest)` 补取，既补齐数据又不会被单个离线分区拖住整张快照。实测组列表“总 LAG”与消费页“总 Lag”一致（19,171 条量级）。
+- 修复的缺陷：组详情抽屉里 Member ID / Client ID 两列长文本互相覆盖（`white-space: nowrap` + 定宽列）。为这两个单元格加 `break` 样式（`word-break: break-all`），并把成员 Host 的前导 `/`（消费端上报格式 `/192.0.2.1`）去掉。
+- 集群侧问题：见 17.3 第 5 条（`__consumer_offsets` 17 个分区副本在已下线 broker 3）。该问题已于同日修复，修复后改用用户指定的 `test_group` 复测：2 成员、协调器 broker-1、4 个分区 Lag 均在 2 万条量级、单次采集写入 4 行，消费者组列表与消费页数字一致（总 Lag 8 万+）。
+
+### 17.3 当前限制
+
+1. **hadoop02 原本 0 个消费者组**，联调期间由负载脚本创建了 `test_group_live`（2 个消费者）用于验证；脚本停止后该组会变为 Empty，Lag 采集随之产出 0 行并显示空态。真实环境下业务程序启动后自然会产生组，无需改代码。
+2. `ALL_ACTIVE` 仅在 0 组环境验证了“无组时降级”，多组场景需在有多个活跃组的集群上复测。
+3. 本机 MySQL 5.5.49 与目标 8.0 有差异，SQL 全部按 5.5 兼容写法，8.0 上同样可执行。
+4. 分区“落后/正常”阈值仍固定 5000，配置化放到 P4。
+5. ~~**hadoop02 的 `__consumer_offsets` 有 17 个分区（0/3/6/…/48）的唯一副本挂在已下线的 broker 3 上**，这些分区 leader=-1。Kafka 按 `abs(groupId.hashCode()) % 50` 选协调器分区，命中这 17 个分区的组名会收到 `COORDINATOR_NOT_AVAILABLE(15)`，表现为“组永远建不起来”。`test_group` 正好哈希到 P12，所以在本集群暂不可用；`test_group_live` 哈希到 P35（健康），用它完成了真实数据验证。~~
+   **已修复（2026-12-08）**，现状：`__consumer_offsets` 50 个分区全部有 leader（P12 → broker 1，P24 → broker 2，P0/P36/P45/P18/P27/P9 → broker 0 等），`test_group` 已能正常创建并被采集覆盖。
+   - 修复过程与踩坑（复盘价值高，老版本集群同类问题可照此处理）：
+     1. `kafka-reassign-partitions.sh --execute` 能启动（`Successfully started reassignment`），但**永远停在 `still in progress`**。原因：控制器内存里还留着 broker 3 的分区状态（`leader=3, isr=[3]`），新副本要“从 leader 追平”，而 leader 已不存在 → 永不完成。日志特征：`0/1 replicas have caught up with the leader for partition [__consumer_offsets,42] being reassigned. Replica(s) 2 still need to catch up`。
+     2. 中止卡住的重分配：删除 ZooKeeper 节点 `/admin/reassign_partitions`。
+     3. 改元数据：把 `/brokers/topics/__consumer_offsets` 里这 17 个分区的 `replicas` 改成只含存活 broker（轮转 0/1/2），并删除它们过期的 `/partitions/<n>/state` 节点；随后 `kafka-preferred-replica-election.sh` 仍无法选出 leader（控制器用的是内存里的旧 ISR）。
+     4. 最终生效动作：**重启当时的控制器所在 broker（broker 2 / hadoop03）**，触发控制器重新选举并从 ZK 重建状态，`triggerOnlinePartitionStateChange` 才为这些分区选出 leader。重启后 `kafka-topics.sh --describe` 中 `Leader: none` 由 17 个降为 0。
+   - 数据影响：这 17 个分区原本就无可读数据，重建空副本后其上的历史消费位点丢失（这些组本来就建不起来，无实际损失）。
+   - 长期建议：把这 17 个分区补到 RF=3（`offsets.topic.replication.factor` 需要重建该 Topic 才能生效），避免单副本单点；或恢复 broker id=3。
+   - 插件侧无需改动：协调器恢复后，`test_group` 自然出现在消费者组列表并被 Lag 采集覆盖（实测 2 成员、总 Lag 8 万+、单次采集 4 行）。
+
+### 17.4 消费页数据来源
+
+- 分区进度：`kafka_partition_lag` 中该集群 + 该组 + 该 Topic 的**最近一次采集**。
+- 趋势：同一表按时间窗口与分区过滤，`topN=8` + `showAll` 由后端限制条数，前端只负责画。
+- 不用 Admin 实时接口喂曲线，避免每次开页面压 Kafka；Admin 只负责元数据（分区数、RF）与快照。
+
+### 17.5 P4 加固实施记录（2026-12-08）
+
+**权限与审计**
+
+- 7 个写接口（新增/编辑/删除集群、测试集群连接、修改 Lag 配置、手动采集、修改 MySQL 连接、重建表）加 `@PrivilegeCheck("KAFKA_MONITOR_ADMIN")`，并加 `@EnableAuditLog`（涉及密码/连接串的两个接口用 `show_param = false` 不记录参数）。
+- 实测：登录后 `POST /lag/collect` → `GET /api/jarboot/auditLog?page=0&limit=3` 返回 `operation=手动执行Lag采集`、`username=jarboot`、`remoteIp=127.0.0.1`；`PUT /config/lag` 同样落库为 `修改Lag采集配置`。说明插件 Controller 在宿主切面代理范围内，无需插件侧另做审计。
+- 权限校验的实际拦截效果**未能证伪**：当前唯一账号 `jarboot` 是 `ROLE_SYS`，`CustomAspect` 对 `AuthConst.SYS_ROLE` 直接放行。非 SYS 账号需先在 Jarboot 角色里配置 `KAFKA_MONITOR_ADMIN` 权限码（见 17.6 待确认项）。
+
+**容量保护**
+
+- 新增 `collect/CapacityEstimator`（纯函数）：`rowsPerDay(partitions, interval)`、`rowsInWindow(partitions, interval, days)`、`level(rows)`（1e7 警告 / 5e7 危险）、`allActiveNeedsConfirm(partitions, interval)`（7 天 ≥ 1e8 行）。
+- 容量基数改为「**最近一轮实际写入的分区数**」（`WHERE collect_time = (SELECT MAX(collect_time) ...)`），不用历史累计的 `COUNT(DISTINCT ...)`：后者会随采集轮数无限增长，把估算顶高（实测两种口径 854 vs 4 分区，7 天估算 860 万 vs 4 万行）。
+- `GET /status` 与 `GET /config/lag` 都返回 `capacity` 块：`partitions / intervalSeconds / retentionDays / lagRows / lagHourRows / rowsPerDay / rowsInWindow / level / warnRows / dangerRows / allActiveConfirmRows`。页面「采集配置 → 分区消费进度采集」新增「容量预估」一行，显示 `OK · 5,768 行/天 · 7 天 40,320 行`，危险级别标红。
+- `PUT /config/lag` 在切 `ALL_ACTIVE` 且未带 `confirm=true` 时先估算，超阈值抛 `JarbootException(4005)`；前端 `apiSend` 把 `errorCode` 挂到 Error 上，`saveLagConfig` 捕获 4005 → `confirm()` 弹窗 → 带 `confirm: true` 重发，用户取消则回退下拉框。
+- 实测：当前 4 分区、60 秒的估算为 5,760 行/天、7 天 40,320 行，远低于 1 亿阈值，所以 `ALL_ACTIVE` 切换不做拦截直接生效（`PUT` 两次往返验证 `mode` 生效与回切）。**4005 分支未在真实流量下触发**（需约 9,921 个采集分区），由单测 `allActiveNeedsConfirm(9_000)=false / (9_921)=true` 覆盖阈值边界。
+
+**查询护栏**
+
+- 新增 `query/LagQueryGuards`：`MAX_SPAN_MS = 7 天`、`MAX_PARTITIONS = 128`；`normalizeSpan` 排序后校验跨度，`checkPartitionCount` 校验曲线条数，超限抛 `IllegalArgumentException`，`AdminQueryService.trend` 分别转成 `JarbootException(4002/4003)`。
+
+**降级与自愈**
+
+- `KafkaDataSourceProvider` 在 `onReady()` 里注册 `kafka-monitor-db-retry` 守护线程，每 30 秒检查一次，`isReady()` 为假时重连并打印 `lastError`；`destroy()` 里 `shutdownNow()`。
+- 实测：运行时 `jcmd Thread.print` 可见 `"kafka-monitor-db-retry" daemon ... waiting on condition`，调度确实挂上；真实断库未做停机演练。
+- `PUT /config/database` 本身是「连不上就回滚旧配置并重连」的实现，连接失败返回 `5108` 且不会把坏配置留在文件里。
+
+**单测**
+
+- `CapacityEstimatorTest`（4 例）：`rowsPerDay/rowsInWindow` 口径、`level` 三档边界、`allActiveNeedsConfirm` 阈值两侧。
+- `LagQueryGuardsTest`（5 例）：排序、恰好 7 天通过、7 天 +1ms 拒绝、128 分区通过、129 分区拒绝。
+- `mvn -pl plugins/kafka-monitor-plugin -am test -Dtest=CapacityEstimatorTest,LagQueryGuardsTest -Dsurefire.failIfNoSpecifiedTests=false`：`Tests run: 9, Failures: 0, Errors: 0`。
+
+**同步修复的编译问题**
+
+- `KafkaDataSourceProvider` 的 `retryExecutor` 字段、`TimeUnit` 引用、`destroy()` 关闭、重试日志文案齐备；`AdminQueryService.capacity()` 由 `private` 改为 `public` 供 `/config/lag` 复用，避免两处口径。
+
+**截图归档**
+
+- `docs/shots/p4-config.png`：采集配置页，含「容量预估」`OK · 5,768 行/天 · 7 天 40,320 行`。
+- `docs/shots/p4-monitor-overview.png`：监控概览（真实 MySQL 数据）。
+- `docs/shots/lag-consumption-real.png` / `lag-group-detail-real.png`：`test_group` 真实流量下的消费页与组详情抽屉。
+- `docs/shots/admin-overview-real.png` / `admin-topic-drawer-real.png`：hadoop02 真实集群快照与 Topic 抽屉。
+- `docs/shots/` 统一存放两套截图：原型阶段 `01-overview-dark.png` … `20-admin-consumption-showall-dark.png`、`dev-*.png`，实测阶段 `p4-*.png`、`admin-*-real.png`、`lag-*-real.png`。原 `docs/prototype/shots/` 已合并进来并删除，避免同一件事两个目录。
+
+### 17.6 待确认与未覆盖
+
+1. **权限码归属**：写接口用的是新权限码 `KAFKA_MONITOR_ADMIN`。非 `ROLE_SYS` 用户要在 Jarboot 角色里显式配置该权限码才能看到写操作；也可以改成复用既有权限码（如 `SERVICES_MGR`）以免多一个码要维护——需要你拍板。
+2. **4005 未在真实流量下触发**：按阈值需约 9,921 个采集分区才会命中，当前测试集群只有 4 个分区。分支逻辑由单测覆盖，如需真实验证要临时灌入约 1 万行 `kafka_partition_lag`。
+3. **断库自愈未停机演练**：只验证了重试线程已注册（`jcmd` 可见守护线程）。真实演练需停 MySQL 观察 30 秒重连与页面降级提示。
+4. 分区「落后/正常」阈值仍固定 5000，未配置化（原 P4 计划项，优先级低，未做）。
+
+### 17.7 P5 文件采集实施记录（2026-12-08）
+
+**新增代码**
+
+| 文件 | 作用 |
+| --- | --- |
+| `collect/FileEntry`、`collect/FileSource` | 采集源抽象：只暴露 `list()` / `open()`，源本身不存状态 |
+| `collect/LocalFileSource` | 本机目录与共享挂载，`Files.walk` 深度 1 或 3，跳过 `.` 开头与 `.tmp/.part`，按 `mtime`、`path` 排序 |
+| `collect/SftpFileSource` | JSch（`com.github.mwiede:jsch:0.2.20`）实现，每次操作独立 Session，读流关闭时连带释放 channel/session；支持密码与私钥、`STRICT/ACCEPT_NEW/OFF` 主机校验 |
+| `parse/SnapshotParser`、`parse/Snapshot`、`parse/TopicSample` | AUTO/SNAPSHOT_JSON/JSONL 三种格式；单对象、数组、追加行；消费完整行、尾部半行留给下一轮 |
+| `collect/IngestRepository` | 分钟行、`counter_state`、`file_cursor` 同一事务提交；`INSERT … ON DUPLICATE KEY UPDATE produced=produced+VALUES(produced)` 支持同分钟多快照累加 |
+| `collect/SourceScanner` | 扫描线程 `kafka-scan-1`，tick 2 秒、按目录 `effectiveInterval` 节流；游标续读、指纹（前 4KB SHA-256）发现覆盖、连续失败 5 次置 ERROR、认证失败置 AUTH_FAILED 不再自动重试 |
+| `collect/DirectoryService` | 目录 CRUD、启停、连接测试、手动同步、状态汇总；密码保存加密、返回页面统一 `******` |
+| `store/PluginTransactions`、`KafkaDataSourceProvider.dataSource()` | 因连接池会被整体替换，事务模板按当前 HikariDataSource 临时构造，不缓存 |
+
+**新增接口**
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/directories` | 目录列表（含运行态）+ 扫描间隔 + 汇总 |
+| POST | `/directories` | 新增，默认 `enabled=false`，测试通过后再启用 |
+| PUT | `/directories/{id}` | 部分更新，`password=******` 表示沿用旧密码 |
+| DELETE | `/directories/{id}` | 只删配置，历史数据与游标保留 |
+| POST | `/directories/{id}/enable` | `{enabled:true/false}` |
+| POST | `/directories/{id}/test` | 三步校验：列目录 → 读最近一个文件 → 至少解析出 1 条合法记录 |
+| POST | `/directories/{id}/sync` | 忽略间隔立即扫一次，返回 files/inserted/failed/error |
+| GET | `/stats/sources` | 目录汇总 + 明细，供配置页顶栏 |
+| POST | `/stats/refresh` | 重扫全部启用目录（页面“立即刷新”） |
+| PUT | `/config` | 全局扫描间隔 3/5/15/30/60 秒、`seedMockOnEmpty` |
+
+写接口统一 `@PrivilegeCheck("KAFKA_MONITOR_ADMIN")` + `@EnableAuditLog`（目录类接口 `show_param=false`，不把密码写进审计）。`GET /status` 增加 `sources` 汇总块。
+
+**实测（hadoop01 SFTP，真实链路）**
+
+1. 在 `/root/kafka-monitor-test/2026-12-08.json` 写一份快照（`updateTs=09:20`，`yyy` 生产 2000、消费 1800；`ff` 生产 1500、消费 1400）。
+2. `POST /directories` 建 SFTP 目录（`nodeId=node-hadoop01`、`192.0.2.50:22`、`root`、`/root/kafka-monitor-test`、`*.json`、`CUMULATIVE`、15 秒），`POST /test` 返回 `ok=true`、`snapshots=1`。
+3. 首次 `sync`：`inserted=0` —— 首次见到 `(node,topic,date)` 只建基线，符合设计。
+4. 把文件覆盖成两条快照（09:20 原值 + 09:22 生产 2500/1800、消费 2100/1650、`yyy` 失败 3）。15 秒内扫描线程自动发现指纹变化、`offset` 归零重读，`updateTs` 去重后写入 09:22 一分钟行。
+5. 查库：`kafka_topic_minute` 中 `node-hadoop01` 两行 —— `yyy` 500/300/3、`ff` 300/250/0，与累计差一致；`/stats/topics/{topic}/minutes?node=node-hadoop01`、`/stats/overview?node=node-hadoop01` 都能读到这批数据（KPI 800/550、1 个分钟点、2 个 Topic），节点下拉自动出现 `node-hadoop01`。
+6. 本地目录同链路也跑通（`src-a7c178d8`，`LOCAL` 类型），验证后两个联调目录与其测试数据已删除。
+
+**过程中修掉的两个真实缺陷**
+
+- **JSch 没被打进插件 jar**：`pom.xml` 的 shade `artifactSet` 只包含 `mysql-connector-j` 与 `kafka-clients`，首次调用 `/test` 直接 `NoClassDefFoundError: com/jcraft/jsch/JSch`。已把 `com.github.mwiede:jsch` 加入 includes。
+- **配置重启后丢光**：`PluginConfig.Source.isLocal()` 会被 Jackson 当属性序列化成 `"local"`，而 `PluginConfigStore` 用的裸 `ObjectMapper` 默认 `FAIL_ON_UNKNOWN_PROPERTIES=true`，重启读取时解析失败 → 静默退回默认值，目录列表变空、数据库用户名回到默认值。已给 `isLocal()` 加 `@JsonIgnore`，并把 store 的 mapper 设为忽略未知字段（兼容旧文件里已写入的 `local`）。
+
+**单测**
+
+- 新增 `parse/SnapshotParserTest` 6 例：数组两快照、追加行 + 坏行 + 尾部半行不消费、内部/空 Topic 丢弃、旧格式单行、`updateTs` 超前丢弃、全角键原样保留。
+- 命令 `mvn -pl plugins/kafka-monitor-plugin -am test -Dtest=SnapshotParserTest,CapacityEstimatorTest,LagQueryGuardsTest -Dsurefire.failIfNoSpecifiedTests=false`：`Tests run: 15, Failures: 0, Errors: 0`。
+
+**取舍与限制**
+
+- `kafka_collect_run` 只在「有写入或出错」时记录，避免每 5 秒扫描都落一行（联调时 2 个目录 2 分钟产生 83 行空记录）。扫描状态仍以 `/stats/sources` 的内存运行态为主。
+- 游标按 `SHA-256(filePath)` 保存完整路径（最长 1024），文件删除后保留 7 天的清理任务尚未实现，属 P8 范围。
+- 单文件上限、单快照 10000 Topic、超前 10 分钟丢弃均已实现；坏行与非法键计数只进运行态与 `last_error`，没有单独的告警表。
+- SFTP 主机指纹目前只支持 `STRICT`（读 known_hosts）与 `ACCEPT_NEW`（不校验），`ACCEPT_NEW` 不会把新指纹写回 known_hosts，生产建议配置 `knownHostsPath`。
+- 采集配置页已从原型硬编码改为真实接口（P6），见 §17.8。
+
+### 17.8 P6 采集配置页接线实施记录（2026-12-08）
+
+**改动文件**
+
+| 文件 | 改动 |
+| --- | --- |
+| `page/index.html` | 采集配置页左侧改为 `#dir-list` 动态容器 + 汇总头 `#dir-summary`/`#dir-state`；右侧“采集运行状态”卡改为扫描间隔下拉（3/5/15/30/60 秒）与真实指标；添加目录弹窗补齐名称、nodeId、三种采集方式、SFTP 凭据、扫描间隔、格式/计数语义，footer 增加“测试连接”（仅编辑态显示） |
+| `page/assets/app.js` | 新增目录模块：`loadDirectories`、`renderDirectories`、`dirCard`、`renderSourceSummary`、`openDirModal`、`saveDirectory`、`runDirTest`、启停/同步/删除事件；`showView('config')` 进入时加载并启动 15 秒刷新，离开时停止；`?dialog=add` 走 `openDirModal('create')`；概览第 4 张 KPI 改为读汇总（异常数/监听数/延迟），无目录显示“未配置” |
+| `page/assets/app.css` | `.dir-meta` 允许换行、`.dir-ops` 按钮行、`.btn[hidden]` 强制隐藏、采集模式三列布局 |
+
+**页面行为**
+
+- 目录卡数据来自 `GET /stats/sources`（汇总 + items），页面可见期间每 15 秒刷新一次；离开采集配置页即停止轮询。
+- 卡片内操作：`测试连接`→`POST /directories/{id}/test`（结果写卡片下方反馈）；`立即同步`→`POST /directories/{id}/sync`（显示“N 个文件、写入 M 行”并刷新卡片）；启停→`POST /directories/{id}/enable`；删除→`DELETE`（二次确认，提示保留历史数据与游标）；编辑→回填弹窗后 `PUT /directories/{id}`。
+- 新增目录默认暂停；密码/私钥口令留空表示沿用旧值（新建时必须填），SFTP 与 LOCAL/MOUNT 的字段按类型自动隐藏。
+- 全局扫描间隔下拉直接 `PUT /config`，改完提示“下一轮扫描生效”；“立即刷新”走 `POST /stats/refresh` 并显示重扫结果。
+
+**实测（本机 LOCAL 目录，真实链路）**
+
+1. 建 `p6-files/2026-12-08.json`（09:20 快照），`POST /directories` 建 LOCAL 目录（`nodeId=node-local-p6`、5 秒、CUMULATIVE）。
+2. `POST /test` → `ok=true`，步骤为“列目录 1 个文件 → 读取成功 → 解析快照 1 个”；`POST /enable` 启用。
+3. 首次 `sync` `inserted=0`（只建基线）；把文件写成 09:20 + 09:22 两条快照后再同步 → `inserted=2`，`/stats/topics/fun.user.active.summary/minutes?node=node-local-p6` 读到 09:22 的 400/300。
+4. 页面点“立即同步”出现绿色反馈并刷新卡片；右卡“本轮入库 2 行、最近成功 23:21”与卡片“入库 2 条、文件 1、失败 0”一致。
+5. 点编辑图标，弹窗标题变“编辑监控目录”，名称/nodeId/路径/扫描间隔回填，LOCAL 下主机与密码字段隐藏，footer 出现“测试连接”。
+6. 删除目录后页面回到空态：汇总“还没有配置监控目录”，右卡“未配置”，概览采集 KPI 显示“未配置”。联调目录、分钟行、游标与运行记录已清理。
+
+**过程中修掉的缺陷**
+
+- **整文件 JSON 数组增长后新快照被静默丢弃**：游标按字节偏移续读，文件从 2 条快照整体重写成 3 条时，尾巴从 `,` 开始不是合法 JSON，解析 0 条却仍把游标推到文件末尾，后续 09:24 数据丢失。修复：`offset>0` 且本轮 `snapshots/samples` 均为空时回退整文件解析（重复数据靠 `updateTs` 去重）。实测 09:24、09:26、09:28 三个快照在自动扫描下全部补入，分钟行与累计差一致。
+- **`hidden` 被按钮样式覆盖**：`.btn { display:inline-flex }` 优先级高于 `[hidden]`，新建弹窗误显示“测试连接”。已加 `.btn[hidden] { display:none !important }`；同时修正切换采集方式后密码字段复现的问题（`syncDirAuth` 叠加类型判断）。
+
+**截图**
+
+`docs/shots/p6-config.png`（真实目录卡 + 运行状态）、`docs/shots/p6-dialog.png`（新增弹窗）、`docs/shots/p6-edit.png`（编辑回填）、`docs/shots/p6-config-empty.png`（空态）。
+
+**限制**
+
+- 页面 15 秒轮询只刷新展示，不改变扫描线程节奏；目录运行态存内存，重启后 `files/inserted` 归零，已入库数据不受影响。
+- 采集运行状态卡的“解析失败”为运行态累计值，重启清零；历史失败以 `kafka_collect_run.last_error` 为准。
+
+---
+
+### 17.9 P7 真实业务目录接入验收（2026-12-09）
+
+**目标**：按生产侧真实产物形态（每台机器、每类业务目录、每天一个 JSONL）验证“配置目录 → 生成数据 → 自动采集 → 页面按节点验收”完整链路，不新增接口。
+
+**接入拓扑**
+
+| 主机 | nodeId | 监控目录 | Topic 前缀 |
+| --- | --- | --- | --- |
+| hadoop02 `192.0.2.51` | `node-hadoop02` | `/opt/jarboot/workspace/syncho_ydf_stat`、`syncho_gtt_stat`、`syncho_hhy_stat` | `ydf` / `gtt` / `hhy` |
+| hadoop03 `192.0.2.52` | `node-hadoop03` | 同上 | 同上 |
+
+六个目录均为 `SFTP`、`root`、`glob=*.jsonl`、`format=JSONL`、`counterMode=CUMULATIVE`、`scanIntervalSec=15`；两台机器同名目录内容不同，模拟同一消费者组在两台机器上被再均衡后各消费不同分区。
+
+**数据形态**
+
+- 文件名 `2026-12-01.jsonl` … `2026-12-09.jsonl`，一行一个快照，字段与业务上报一致：`date`、`updateTime`、`updateTs`、`consumeSuccess`、`produceSuccess`、`produceFail`。
+- 每天 00:00 起每分钟一条；12-01～12-08 各 1440 条，12-09 生成到当天当前分钟。六个目录共 54 个文件、约 23 MB、15.2 万分钟行。
+- 累计语义：每天 00:00 全部归零作为基线；`consumeSuccess` 每分钟取 `produced × 86%–95%`（小数进位累加），保证低流量 Topic 也有约 10% 稳定滞后，不会因取整出现 50% 假滞后；`produceFail` 稀疏累加。
+- 三个前缀的流量系数不同（ydf 1.0 / gtt 0.78 / hhy 0.55），hadoop03 整体约为 hadoop02 的 1.18 倍，便于在页面上区分节点与 Topic。
+
+**实测结果**
+
+1. 六个目录 `POST /test` 均 `ok=true`、识别 9 个文件；启用后由扫描线程自动全量入库，无需手工 `sync`。
+2. 入库核对：`node-hadoop02` 与 `node-hadoop03` 各 6 个 Topic、76,206 行；累计生产 961,531 / 1,198,122，累计消费 869,966 / 1,084,109（滞后约 9.5%）。
+3. `/stats/overview?node=node-hadoop02` 与 `node-hadoop03` 返回各自的 KPI 与 60 点曲线；`all` 为两台汇总；页面“近 1 小时”分别显示 4,677 与 5,638 条生产，量级关系与生成系数一致。
+4. Topic 明细页按节点下钻正常：`test.topic.ydf.maul` 单节点窗口生产 1,885、消费 1,694、滞后 191，分钟表逐分钟消费与“消费延迟”列同步递增。
+5. 采集配置页 6 张目录卡全部“监听中”、54 个文件、失败 0；概览第 4 张 KPI 显示“6 个目录监听中”。
+
+**过程中修掉的缺陷（页面侧）**
+
+- **节点下拉写死 node-1/node-2**：`bootstrap` 新增的节点无法选择。改为进入页面与每次 `reloadBootstrap` 后按 `DATA.nodes` 重建 `[data-node-select]` 的选项，并让 `reloadBootstrap` 同步刷新 `NODES/TOPICS/NODE_SPLIT` 引用（此前只换 `DATA`，引用仍是旧对象）。
+- **无节点拆分数据的 Topic 触发整页异常**：`consumeShare` 直接取 `NODE_SPLIT[topic]` 后索引 `[0]`，遇到只来自文件源、未上报分区归属的 Topic 抛 `undefined`，导致选中真实节点后 KPI 与曲线整块空白。改为缺失或全零时返回 0，且非内置节点直接返回 0。
+- **真实节点的 KPI 副标题显示“占全部节点 0.0%”**：节点级真实数据没有分区拆分，改为显示“落后生产 N 条”；Topic 分钟表最后一列在真实节点下由“消费占比”切换为“消费延迟”。
+- **Topic 头部分区数显示“0 分区”**：业务不上报 partitions，改为“分区未上报”。
+- **节点分布条对真实节点无意义**：选中 hadoop02/03 时隐藏该条，避免出现 node-1/node-2 的示例占比。
+
+**采集侧注意点**
+
+- 目录启用后扫描线程会立即开始解析，若同时对同一目录手工 `POST /sync`，两条链路会并发写同一批分钟行，出现消费增量忽大忽小甚至为 0（本次调试中实际出现）。验收时按“先停用 → 清空 `kafka_topic_minute`/`kafka_counter_state`/`kafka_file_cursor` → 上传文件 → 只启用不手工同步”的顺序执行，数据即一致。
+- 目录卡“本轮入库 0 条”是运行态计数，文件无新增字节时为 0，不代表历史入库量；历史以 `/stats/sources.inserted` 为准。
+
+**截图**
+
+`docs/shots/p7-overview-node.png`（概览 · hadoop02 节点视角）、`docs/shots/p7-topic-node.png`（Topic 明细 · 单节点逐分钟）、`docs/shots/p7-config.png`（六个业务目录）。
+
+**限制**
+
+- 目录卡“入库 0 条 / 文件 9”不区分“本轮新增”与“历史累计”，后续可在卡片上同时展示累计入库。
+- 节点分布条仍只服务内置示例节点；真实多机分布需按节点逐个请求 `overview` 汇总，未在 P7 展开。
+
+### 17.10 P7 Admin 列表轻字段与抽屉缓存（2026-12-09）
+
+**目标**：快照边界不动（仍是一次性全模型 + 60 秒 TTL + 单飞），只把列表侧做到“全量、轻字段、刷新不打扰”。方案与成本模型见 `docs/p7-admin-snapshot-and-list-performance.md`。
+
+**改动（仅前端 `page/assets/app.js`）**
+
+- **全量下拉不再截断**：新增 `fetchAdminAll()`，按 `total` 以 `pageSize=500` 翻页累加（上限 8 页），替代原来固定 `page=1` 的单次请求；Topic 与消费者组都走该函数。
+- **列表去掉“大小”列**：快照不取 LEO，`size` 恒为 “—”，Topic 表由 8 列减为 7 列（Topic/分区/副本/保留/清理策略/状态/箭头）；抽屉第三张 KPI 由“占用空间”改为“状态”，头部只留“保留”。
+- **60 秒刷新不打扰操作**：重绘前保存搜索词、仅看异常开关、表格滚动位置，重绘后还原；刷新改为 `refresh=false`（走 60 秒缓存），强制重建只留给进入页面/切集群。
+- **输入防抖**：Topic / 消费者组搜索均 120 ms 防抖；消费者组搜索此前只有输入框没有过滤逻辑，本次补 `filterGroupRows()` 并加 `id=admin-group-shown` 计数。
+- **抽屉缓存与防串**：Topic / Group 详情按 `cluster|kind|name` 缓存 60 秒，快照生效时整体失效；`adminDrawerSeq` 递增序号 + 关闭时自增，丢弃过期回调，避免快速切行时旧响应覆盖新内容。
+
+**实测（本机 9899，hadoop02 15 Topic / 2 组）**
+
+| 场景 | 结果 |
+| --- | --- |
+| Topics 表头 | `Topic/分区/副本/保留/清理策略/状态` 共 7 列，15 行，计数 `15 / 15` |
+| 搜索后等一轮 60 秒刷新 | 搜索词 `user` 保留，过滤结果 `0 / 15` 保留，表头未重置 |
+| Topic 抽屉首次打开 | 27 行（3 分区 + 配置），正常 |
+| 关闭后 200 ms 内重开同一 Topic | 27 行已渲染（命中缓存，无网络等待） |
+| 消费者组抽屉 | `test_group`：Empty / 0 成员 / 1 订阅 Topic / Coordinator broker-1，Topic 筛选下拉存在 |
+
+**边界与后续**
+
+- `KafkaAdminService.build()` 的取数范围、顺序、缓存策略均未改动；DEMO 集群逻辑未改动。
+- 已知风险 R1（快照内 O(G×P) 单分区 `listOffsets`）本轮按评审结论**不修**，排入 P8：改为每组一次批量 `listOffsets`，失败再按分区回退。
+- 用户已确认 Topic 数不会超过 1,000，因此暂不提高后端 `MAX_PAGE_SIZE`，前端翻页足以覆盖。
+
+**截图**
+
+`docs/shots/p7-admin-topics.png`（Topics 7 列、15/15）、`docs/shots/p7-admin-topic-drawer.png`（抽屉“状态”KPI、分区副本与配置）。
+
+### 17.11 P8 监控明细与指标口径补齐（2026-12-09）
+
+**背景**：真实业务目录接入后，页面出现 7 处口径不一致（假环比、速率同名不同口径、失败列恒空、消费延迟是窗口累计、缺失分钟连线、缺延迟提示、P7 遗留批量 LEO 与游标清理）。用户确认范围＝全部修正，并拍板四条口径：上一窗口由后端返回、分钟延迟逐分钟、速率统一窗口平均、487 采集状态保持原样。
+
+**口径定义（本轮生效）**
+
+| 指标 | 口径 |
+| --- | --- |
+| KPI 生产/消费成功 | 所选窗口内累计（`SUM(produced/consumed)`），不按节点占比推算 |
+| KPI 生产速率（窗口均速） | `窗口生产总量 ÷ 窗口秒数`；副文案“当前/峰值”取窗口内最后一条有效记录与最大值 |
+| 上一窗口环比 | 后端以同长度前移窗口查询真实汇总；无数据时显示“上一窗口无数据”，不再用 mock 推算 |
+| 分钟表“消费延迟（分钟）” | 该分钟 `produced - consumed`，逐分钟计算；窗口合计行不再显示累计差额 |
+| 分钟表“失败” | 该分钟 `SUM(failed)`，无失败显示 `—`；概览“仅看失败”按行 `data-fail > 0` 过滤 |
+| 每分钟速率 | `该分钟条数 ÷ interval_sec`，不再固定 ÷60 |
+| 缺数据分钟 | 时间轴按 `from..to` 每分钟铺满，缺失点写 `null`；曲线分段绘制，缺口不直连 |
+| 数据延迟横幅 | 以窗口内 `MAX(updated_at)` 为最新入库时间：≥3 分钟黄色，≥15 分钟红色，<3 分钟隐藏 |
+
+**后端改动**
+
+- `MonitorQueryService.overview`：series 增 `SUM(failed)`、`MAX(interval_sec)`；kpis 增 `produceRateAvg/consumeRateAvg/produceRateNow/consumeRateNow/prevProduced/prevConsumed/prevFailed/prevHasData/prevFrom/prevTo`；`lastIngestAt` 统一转毫秒；新增 `previousTotals()` 查询上一等长窗口的 `produced/consumed/failed/row_count`。
+- `MonitorQueryService.topic`：SQL 补 `interval_sec`；`byMinute` 扩为 `[produced, consumed, failed]`；kpis 与概览同口径，另补该窗口 `lastIngestAt`。
+- `KafkaAdminService.buildGroups`：缺失 LEO 先对全部缺失分区做一次批量 `listOffsets`（timeout ≥2s），异常再逐分区回退，解决 P7 R1 的 O(G×P) 首屏耗时。
+- 游标 7 天清理：`kafka_file_cursor` 增 `missing_since`；`IngestRepository.markPresence()` 每轮扫描把目录中不再出现的文件标记缺失时间，`deleteMissingCursorsBefore()` 在调度器日清理时删除超 7 天的缺失游标。
+
+**前端改动**
+
+- `windowFromApi()` 改为按接口 `from..to` 每分钟铺满数组，缺失为 `null`，并带 `failed`、`interval`；`pointCount()` 只统计有效点。
+- `renderChart()` 支持 `null`：连续段分别画线，仅单段填充面积；全空时输出“该时间范围没有采集数据”；坐标轴 `niceScale()` 改为自适应，低流量 Topic 不再固定 0–4，0.0x 条/秒也能看清。
+- `renderKpis()` 主值改用窗口均速，环比改用 `prevProduced`，无数据时显示“上一窗口无数据”。
+- 概览 Topic 表与分钟表：失败列读真实 `failed`；分钟表逐分钟差额、速率除以 `interval_sec`；分页文案“最近 N / 共 M 分钟”。
+- 新增顶部延迟横幅 `renderDelayBanner()`，概览与 Topic 明细共用；`renderTopicRow()` 写入 `data-fail`，`#topic-fail-filter` 接线并记忆开关状态。
+- 小流量速率显示：数值 <1 条/秒时保留两位小数，避免 0.04 显示为 0.0。
+
+**实测（本机 9899，hadoop02，2026-12-07 13:34–14:34 窗口）**
+
+| 场景 | 结果 |
+| --- | --- |
+| 概览 KPI | 生产 4,677 / 消费 4,217 / 失败 6；环比 `+5.1% 较上一窗口（4,450 条）` |
+| 概览速率 | 窗口均速 1.3 条/秒，副文案当前 1.4、峰值 1.5；曲线坐标 0–2 |
+| 仅看失败 | 6 行中筛出 4 行（失败 1/3/1/1），合计行不变 |
+| Topic 明细 | `test.topic.ydf.active`：生产 133 / 消费 121 / 失败 0；均速 0.04 条/秒，环比 `-1.5%（上一窗口 135 条）` |
+| Topic 分钟表 | 最近 12 / 共 60 分钟；14:22 行 3/2/0.05/0.03/—/1，末行合计 133/121/0.04/0.03/0 |
+| 延迟横幅 | 最新入库 19:50、当前 20:47 → 红色“数据延迟 57 分钟”，概览与 Topic 页一致 |
+| 游标清理列 | `kafka_file_cursor` 54 行，`missing_since` 列存在，当前缺失标记 0 |
+| 单测 | `SnapshotParserTest,CapacityEstimatorTest,LagQueryGuardsTest` 通过 |
+
+**已知边界**
+
+- `failed` 来自快报 `produceFail`，与成功同结构；业务程序未上报的 Topic，分钟表显示 `—`。
+- 延迟横幅按“入库时间”而非“文件最后一条统计时间”判断，文件停止追加即会转黄/红，这是预期行为。
+- Admin 批量 `listOffsets` 依赖 broker 可达；离线分区仍会被 timeout 截断，超时后逐分区回退。
+- 消费者组与 Lag 采集仍按原设计运行，本轮未改动。
+
+**截图**
+
+`docs/shots/p8-overview.png`（KPI 均速 + 真实环比 + 自适应坐标轴 + 延迟横幅）、`p8-overview-fail.png`（仅看失败 4/6）、`p8-topic.png`（Topic 均速、逐分钟失败/延迟、0.1 坐标轴）。
+
+### 17.12 切换为纯真实业务数据（2026-12-09）
+
+**背景**：P7 用 hadoop02/03 六目录验证过真实链路，但库里仍保留原型期的 `node-1`/`node-2`、6 个演示 Topic 和 3 个演示集群；页面时间锚点仍取种子元数据（`seed_date=2026-12-07`、`day_end=874`），底部“最后更新/入库时间”是硬编码 14:34。用户要求页面不再出现任何假数据。
+
+**数据核对**
+
+| 项目 | 结果 |
+| --- | --- |
+| 目录 | hadoop02/03 各 3 个 `syncho_{ydf,gtt,hhy}_stat`，每个目录 9 个文件（2026-12-01 ~ 2026-12-09） |
+| 今日文件 | 原有数据到 19:49，本次补写 19:50–20:57 共 68 行/目录，6 个目录共追加 408 行；累计值与 `produceFail` 连续 |
+| 入库 | `node-hadoop02` / `node-hadoop03` 各 76,614 行，最新 `stat_minute` = 2026-12-09 20:57 |
+
+**清理（只删库里的演示数据，不动远端目录与文件）**
+
+- `kafka_topic_minute`：删除 `node-1`/`node-2` 下 10,488 行；
+- `kafka_monitor_topic`：删除 `order-events`、`payment-callback`、`user-behavior`、`inventory-sync`、`log-collect`、`risk-alert` 及占位 `ff/yyy` 共 8 条；
+- `kafka_monitor_node`：删除 `node-1`、`node-2`，保留 `all`、`node-hadoop02`、`node-hadoop03`；
+- `kafka_monitor_topic_node`：删除 12 条演示拆分；
+- `kafka_cluster`：删除 `prod-east`、`prod-west`、`test`，只保留真实可连的 `hadoop02`。
+
+**代码改动**
+
+- `MonitorQueryService.bootstrap()`：`seedDate`/`dayEnd` 改为取 `MAX(stat_minute)` 的日期与分钟（+1 分钟为窗口右界），无数据时才回退元数据；页面窗口不再固定 14:34。
+- `app.js`：默认 Topic 改为 `TOPICS[0]`（原写死 `order-events`，清理后会空）；节点分布条只在存在内置 `node-1/node-2` 时渲染，真实文件源仅用节点下拉；顶部“最后更新”与概览合计行时间改为 `lastIngestAt` 的 `HH:mm:ss`；无接口时显示 `—`。
+- `index.html`：移除静态 `14:34:02`、`14:31:54`、`stats-2026-12-04.json` 等占位文案。
+
+**实测**
+
+| 场景 | 结果 |
+| --- | --- |
+| bootstrap | `seedDate=2026-12-09`、`dayEnd=1258`（20:58）、6 个真实 Topic、3 个节点（all/hadoop02/hadoop03）、1 个集群 |
+| 概览 | 窗口 19:58–20:58；生产 13,808 / 消费 12,158 / 失败 80；均速 3.8 条/秒；表内 6 行全是 `{ydf,gtt,hhy}.user.*`，合计时间 20:58:28 |
+| Topic | `test.topic.gtt.maul`：生产 4,097 / 消费 3,655；分钟表 20:46–20:57，失败与逐分钟延迟正常 |
+| 采集配置 | 6 个真实目录、54 个文件、0 个暂停；SFTP 凭据与目录路径来自配置表 |
+| Admin | 集群列表只有 `Hadoop02 测试集群`；3 brokers / 15 topics / 111 partitions / 2 consumer groups，全部来自 AdminClient |
+
+**截图**
+
+`docs/shots/p9-real-overview.png`、`p9-real-admin.png`、`p9-real-topic.png`、`p9-real-config.png`。
+
+**边界**
+
+- 文件是模拟业务产出，链路、解析、游标、入库全部走真实 SFTP 流程；不再有前端 mock 分支参与展示。
+- 今日文件停在本次补写的 20:57，之后不追加时延迟横幅会转黄/红，这是真实延迟判定，不是假数据。
+- 业务快照不含分区，页面仍显示“分区未上报”。
+
+### 17.13 P10 Topic 明细修复与曲线悬停（2026-12-09）
+
+**背景**：验收时 Topic 页「每分钟明细」只有表头与合计行，且仍提示“展示最近 12 分钟”；用户要求明细必须显示、新增累计生产/累计消费两列、曲线圆点跟随鼠标显示对应分钟速率、明细可滚动查看全部时间线。同时页面仍可能命中旧 `app.js` 缓存，出现与实现不一致的旧文案。
+
+**改动**
+
+| 位置 | 内容 |
+| --- | --- |
+| `MonitorQueryService.topic` | 查询起点前移到自然日 00:00，按分钟累计 `producedTotal`/`consumedTotal` 返回；窗口 KPI 仍只统计 `from..to`，两者口径分开 |
+| `page/index.html` | 明细表新增「累计生产条数」「累计消费条数」两列（共 9 列）；表头提示改为“滚动查看窗口内全部时间线”；去掉无意义翻页按钮；明细容器加 `scroll-y minute-scroll`；`app.css`/`app.js` 加版本参数 `v=20261209a` |
+| `page/assets/app.js` `renderTopic` | 不再只取最后 12 条；按窗口内全部有效分钟渲染（最新在前），累计列为自然日 00:00 到该分钟的累计生产/消费（由后端按 `producedTotal/consumedTotal` 返回）；空态显示“窗口内暂无分钟明细数据”，不再出现空白表 |
+| `page/assets/app.js` `renderChart/bindChartHover` | 去掉固定在峰值上的提示框；新增透明命中层与悬停层，鼠标移动到任意分钟时显示虚线、圆点、时间与速率，移出隐藏 |
+| `page/assets/app.css` | 明细区最大高度 440px、纵向滚动、表头吸顶、空态样式 |
+
+**实测（`test.topic.gtt.maul`，近 1 小时，全部节点）**
+
+| 项目 | 结果 |
+| --- | --- |
+| 明细行数 | 60 行（19:58–20:57 全部分钟），`共 60 分钟 · 全部`；20:57 累计生产 67,463 / 累计消费 60,998，窗口内生产 4,097 / 消费 3,655 |
+| 滚动 | 容器 `clientHeight=439`、`scrollHeight=2716`；滚到底可见 19:58 行（生产 77 / 消费 71 / 当日累计 63,443 / 57,414），合计行固定在底部 |
+| 悬停 | 鼠标 55% 位置命中 `20:30`，提示 `1.0 条/秒`，虚线与圆点随鼠标移动 |
+| 数据源 | `MySQL · kafka_topic_minute`，非 mock |
+
+**截图**
+
+`docs/shots/p10-topic.png`（首屏 + 悬停提示）、`p10-topic-scrolled.png`（滚动到窗口起点 + 吸顶合计行）。
+
+**边界**
+
+- 累计列为“自然日 00:00 起累计”，与窗口 KPI（所选窗口累计）口径不同；切「近 1 小时 / 近 6 小时 / 今日」不改变累计列起点。
+- 明细一次性渲染窗口内全部分钟（最多 1,440 行），未做虚拟滚动；当前单 Topic 单日规模可接受。
+- 若浏览器仍显示旧文案，刷新时资源已带版本号，可直接强刷一次。
+
+
+---
+
+## 17.14 P11 消费者组、Topic 偏移量与刷新（2026-12-09）
+
+**问题**
+
+1. Admin 消费者组页显示 0，用户截图与页面均无 `test_group`。
+2. Topics 页缺少「最早偏移量 / 最新偏移量」两列。
+3. 概览「立即刷新」点击后无变化，「N 秒后刷新」倒计时不动。
+
+**原因与修复**
+
+| 项 | 原因 | 修复 |
+| --- | --- | --- |
+| 消费者组 | Kafka Broker 上确实没有组，`kafka-consumer-groups.sh --list` 只输出 Java API 提示；不是前端漏渲染 | 在 hadoop02 对 `test.topic` 生产 5 条真实消息，用 `--new-consumer --consumer-property group.id=test_group` 消费；Admin 接口返回 `test_group / Empty / test.topic / lag 0` |
+| 偏移量 | Topic 快照只写元数据，`logEnds` 全为 null；离线分区会让整批 `listOffsets` 失败 | `KafkaAdminService.fillTopicOffsets` 只对 `leader >= 0` 的分区批量读取 earliest/latest，按 Topic 求和；离线分区不进入请求，页面带 `*` 标识“部分分区离线，仅统计可用分区” |
+| 刷新 | `API_CACHE` 永久缓存，按钮只重渲染缓存；概览没有 60 秒定时器 | `loadOverviewApi/loadTopicApi` 增加 `force`；刷新按钮强制重拉并重置倒计时；概览/Topic 增加 60 秒定时器，Admin/配置页切换时停用；工具条新增“更新于 HH:MM:SS” |
+
+**接口与字段**
+
+- `GET /admin/clusters/{id}/topics` 的 Topic 项新增 `earliestOffset`、`latestOffset`、`offsetPartial`、`offsetPartitions`；
+- `GET /admin/clusters/{id}/groups` 返回真实组：`name/state/members/topics/lag/coordinator`；
+- 概览与 Topic 数据仍在 `GET /stats/overview`、`GET /stats/topics/{topic}`，刷新时带同一时间窗口重新请求。
+
+**实测**
+
+| 项 | 结果 |
+| --- | --- |
+| 消费者组 | 组页 1/1，`test_group`，`Empty`，订阅 `test.topic`，Lag 0 |
+| Topics 偏移量 | 表头 9 列，`__consumer_offsets` earliest 0 / latest 77,050；`it-lag-topic` 115,050 / 115,050；离线 Topic 显示 `0 *` |
+| 倒计时 | 59 → 56（3 秒），点击“立即刷新”后回到 59 |
+| 更新时间 | 点击前 `22:27:40`，点击后 `22:27:51` |
+| 截图 | `docs/shots/p11-admin-groups.png`、`p11-admin-topics.png`、`p11-overview-refresh.png` |
+
+**边界**
+
+- `test_group` 是真实消费产生的组，当前无活跃成员，状态 `Empty` 属正常；Lag 为 0 表示已提交到最新位点。
+- 偏移量按 Topic 所有可用分区求和；含离线分区的 Topic 数值带 `*`，仅代表在线分区，不是全量。
+- Kafka 0.11 的 console consumer 不支持 `--group`，需 `--consumer-property group.id=...`，否则会打印 usage 并退出。
+
+---
+
+## 17.15 P9 安全与界面健壮性（2026-12-09）
+
+**目标**
+
+补齐前端 XSS 防护、CSP、接口失败态、无障碍基础与配置输入校验，确保页面在接口异常时不回退演示数据、不递归请求、不把旧数据当新数据。
+
+**实现**
+
+| 项 | 落地 |
+| --- | --- |
+| 动态文本转义 | `app.js` 增加 `esc()`，统一转义 `& < > " '`；Topic / 消费者组 / 集群 / Broker / 抽屉 / 消费页的关键动态字段全部经 `esc()` 后进入 `innerHTML` |
+| CSP | `index.html` 增加 `Content-Security-Policy` meta：`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'`；主题初始化从内联脚本外移为 `assets/theme-init.js` |
+| 安全响应头 | `SecurityHeadersFilter` 对 `/kafka-monitor-plugin/` 与 `/api/jarboot/plugin-kafka` 下发 `X-Content-Type-Options=nosniff`、`X-Frame-Options=SAMEORIGIN`、`Referrer-Policy=no-referrer`、`Permissions-Policy=geolocation=(), camera=(), microphone=()`，不改宿主其它接口 |
+| 接口失败态 | `API_ERROR` 记录错误；概览 / Topic 在 `API_MODE && !api` 时显示加载/失败占位和“重试”，清空 KPI、曲线、表格与合计，不回退 `buildWindow` 演示数据 |
+| 防递归 | 失败后未 `force` 时直接返回 `null`，错误回调不再触发下一次请求；60 秒定时刷新和“重试”按钮走 `force=true` 重试 |
+| 抽屉失败态 | Topic / Group 详情接口失败显示“明细加载失败 + 重试”，不合成假分区、假成员、假 Lag |
+| 无障碍 | 所有 `th` 补 `scope="col"`；曲线容器 `role="img"` + `aria-label`；图标按钮从 `title` 补 `aria-label`，并用 `MutationObserver` 覆盖异步渲染的目录按钮；抽屉 `role="dialog"`、`aria-modal="true"`、`aria-labelledby="drawer-title"`；Esc 关闭并把焦点还给触发元素 |
+| 提示 | 全部 `window.alert` 替换为 `notify()` 页面 toast，`aria-live="polite"`，4.5 秒自动消失 |
+| 配置校验 | `ClusterAdminService.validateBootstrap()` 校验 `host:port` 列表，拒绝空 host、非数字端口、端口越界和换行注入；新增单测 `ClusterAdminServiceValidationTest` |
+
+**验收**
+
+| 项 | 结果 |
+| --- | --- |
+| 单测 | `mvn -pl plugins/kafka-monitor-plugin -am test`，19 个测试全部通过 |
+| 正常概览 | 错误态隐藏，6 行 Topic，速率曲线 SVG 正常，CSP meta 存在，`th` 缺 scope 0，图表 `role=img`，图标按钮缺 aria 0 |
+| 接口失败 | CDP 阻断 `*stats/overview*` 后，仅 1 次失败请求；页面显示“数据加载失败 | Failed to fetch | 重试”，KPI/表格/曲线清空，合计归 `—`，右下角 toast 同步提示 |
+| 重试恢复 | 解除阻断点击“重试”，错误态隐藏，KPI、6 行 Topic、曲线全部恢复 |
+| Topic 页 | 60 行分钟明细、曲线 SVG 正常，表头 scope 齐全 |
+| 抽屉 | 阻断 `*groups/test_group*` 显示“明细加载失败 | Failed to fetch | 重试”；恢复后重试显示真实成员/分区表；关闭后焦点回到“消费者组”子 Tab |
+| XSS 注入 | 通过 CDP 在 `/bootstrap` 响应注入 `<img src=x onerror=...>` 到集群名、bootstrap、Broker host；页面 0 个注入 `<img>`，三个 `window.__xss*` 均未触发，列表显示转义文本 |
+| 截图 | `docs/shots/p9-sec-overview.png`、`p9-sec-error.png`、`p9-sec-recovered.png`、`p9-sec-topic.png`、`p9-sec-drawer-error.png`、`p9-sec-xss.png` |
+
+**边界**
+
+- CSP 由页面 meta 下发并配合 `SecurityHeadersFilter` 的 `X-Frame-Options=SAMEORIGIN`；`frame-ancestors` 指令未重复写入，若宿主已有统一 CSP 头需避免与页面 meta 冲突。
+- 表格行点击打开抽屉仍以鼠标为主；键盘用户可通过 Tab 到子 Tab/按钮，行级键盘打开未做单独实现。
+- XSS 验收采用运行时注入接口响应，未改数据库，也未新增浏览器自动化测试框架；回归脚本保留在会话工作区 `p9-check.mjs` / `p9-xss.mjs` / `p9-drawer.mjs`。
+
+---
+
+## 17.16 P10 兼容与验收（2026-12-09）
+
+**目标**
+
+在真实环境上完成一轮兼容性与功能验收，覆盖 Kafka 0.11/3.6 客户端协议、JDK 17/21、MySQL 5.5、Windows 服务端 + Linux 采集端、Chrome/Edge，以及设计 §14.2 的关键页面链路。发现的问题直接修复并回归，不用“设计目标”替代实测结论。
+
+**兼容矩阵**
+
+| 维度 | 设计目标 | 本轮实测 | 结论 |
+| --- | --- | --- | --- |
+| Kafka Broker | 2.8 / 3.4 / 3.6 | hadoop02 `192.0.2.52:9092`，`kafka_2.11-0.11.0.2`，3 Broker | 通过（0.11 旧协议） |
+| Kafka Client | 3.6.1 | `kafka-clients 3.6.1` AdminClient 对接 0.11 Broker，Brokers/Topics/Groups/Offsets 均正常 | 通过 |
+| Kafka 2.8 / 3.4 / 3.6 Broker | 兼容 | 本机无对应 Broker，临时下载受网络限速未完成，未做真实连接 | **未实测**，不能宣称已验证 |
+| JDK | 17 | `jdk17` 启动 Jarboot，登录、页面、全部查询接口正常；JDK 21 亦通过 | 通过 |
+| MySQL | 8.0 | 实际 `5.5.49`，schema v4 / 22 表，连接、读写、分页正常；SQL 保持 5.5/8.0 兼容写法 | 5.5 通过；8.0 未实测 |
+| 操作系统 | Linux / Windows | 服务端 Windows；采集端 hadoop02/hadoop03 Linux（SFTP） | 通过（混合部署） |
+| 浏览器 | Chrome / Edge | Chrome、Edge 无头模式分别跑完整脚本，结果一致 | 通过 |
+| 安全协议 | PLAINTEXT | 当前集群无密码 PLAINTEXT | 通过；SASL_SSL / Kerberos 未实测 |
+
+**功能验收**
+
+| 验收项 | 结果 |
+| --- | --- |
+| 概览 KPI / 单曲线 / Topic 表 | 6 行真实 Topic，KPI、曲线、合计均有值，错误态隐藏 |
+| 节点联动 | 切换到 `node-hadoop02` 后 KPI 与 Topic 行随节点变化，非全 0 |
+| 时间范围 | 近 1 小时/6 小时/今日均可切换，窗口锚定最后入库分钟 |
+| 消费速率切换 | 消费曲线与当前值正常切换 |
+| Topic 明细 | 60 行分钟明细，累计生产/累计消费列存在，容器可滚动、表头吸顶 |
+| 曲线悬停 | 悬停显示时间点、速率与垂直参考线，Chrome/Edge 一致 |
+| Admin 快照 | 3 Broker、15 Topic、111 分区、URP/离线分区真实展示 |
+| Admin Topics | 9 列，含最早/最新偏移量；15 行分页 |
+| Admin Groups | `test_group` 1 行，状态 Empty、0 成员、订阅 `test.topic`、Lag 0 |
+| 组抽屉 Topic 筛选 | 选择 `test.topic` 后返回 3 个分区，Lag 0；修复前此操作 500 |
+| Admin 消费情况 | 分区表与趋势接口可返回真实位点 |
+| 采集配置 | 6 个目录全部启用，2 节点各 3 目录，文件 54，失败 0，入库 76,614 行/节点 |
+| MySQL 状态 | 5.5.49 连接正常，schema v4 / 22 表 |
+| 主题 | 深色/浅色均正常，无布局错位 |
+| 控制台异常 | Chrome/Edge 全流程 `Runtime.exceptionThrown = []` |
+
+**本轮修复**
+
+| 问题 | 修复 |
+| --- | --- |
+| Group 详情带 `topic` 过滤时 500：`subscriptions` 实际是字符串列表，被当成 `List<Map>` 取 `get("topic")` | `KafkaAdminService` 增加 `stringList()`，筛选直接按字符串比较 |
+| 同一问题在本地快照分支重复存在 | `AdminQueryService` 改为直接返回订阅字符串列表 |
+| 概览/Topic 查询未限制 7 天，8 天窗口仍返回 200 | `MonitorQueryService.normalize()` 增加 `LagQueryGuards.MAX_SPAN_MS` 校验，返回 400“查询跨度超过 7 天” |
+
+**回归**
+
+- `mvn -pl plugins/kafka-monitor-plugin -am test`：19 个测试通过。
+- 接口：1 小时窗口 200；8 天、7 天+1 秒 400；反向区间 400；Group 过滤 200 且返回 3 个分区。
+- 浏览器：Chrome/Edge 各跑一遍概览、节点、6 小时、消费曲线、Topic 60 行、悬停、Admin Topics/Groups/消费、配置、浅色主题，均无 JS 异常。
+- 截图：`docs/shots/p10-compat-overview.png`、`p10-compat-topic.png`、`p10-compat-admin-topics.png`、`p10-compat-group-filter.png`、`p10-compat-config.png`、`p10-compat-edge-overview.png`。
+
+**边界**
+
+- 真实 Broker 只有 0.11.0.2，2.8/3.4/3.6 没有可连接实例；3.6 仅验证了客户端协议，不等于 Broker 全矩阵通过。验收报告必须保留这一缺口。
+- 安全协议只覆盖 PLAINTEXT；SASL_SSL、Kerberos、SSL 双向认证需要独立集群与证书，未纳入本轮。
+- 浏览器为无头 Chrome/Edge（同 Chromium 内核），未覆盖 Firefox/Safari 与移动端。
+- Admin 路径参数使用本地配置键 `cluster_key`（如 `hadoop02`），不是 Kafka 返回的 `clusterId`；列表同时返回 `key` 和 `clusterId`，调用方应使用 `key` 作为路径参数。
+- §17.13 早先把“Topic 明细与曲线悬停”记作 P10，本节 P10 指整体兼容与验收；两者编号复用，按内容区分。
 
 ---
 
@@ -1708,3 +2314,4 @@ plugins/kafka-monitor-plugin/
 | URP | Under Replicated Partitions，副本不足分区 |
 | Admin 快照 | Admin 一次拉取并缓存的集群摘要数据，不含 Topic/Group 全量列表 |
 | 游标 | 每个采集文件已成功入库的字节位置/文件指纹 |
+

@@ -193,6 +193,7 @@ CREATE TABLE IF NOT EXISTS kafka_file_cursor (
     fingerprint  VARCHAR(64),
     status       VARCHAR(16)   NOT NULL,
     last_error   VARCHAR(512),
+    missing_since BIGINT       NULL,
     updated_at   BIGINT        NOT NULL,
     PRIMARY KEY (source_id, path_hash),
     KEY idx_kfc_path (source_id, file_path(191))
