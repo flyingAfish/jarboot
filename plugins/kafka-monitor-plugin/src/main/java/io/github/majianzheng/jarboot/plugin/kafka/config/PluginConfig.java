@@ -14,8 +14,11 @@ public class PluginConfig {
 
     public Database database = new Database();
 
-    /** 启动时若库为空，自动执行 mock 种子；联调环境默认开启，生产可关闭。 */
-    public boolean seedMockOnEmpty = true;
+    /** 插件凭据加密参数；aesKey 首次启动生成后固定，不能随 Jarboot 的 .cache/secretKey16 轮换。 */
+    public Security security = new Security();
+
+    /** 仅在显式开启时，库为空才灌入联调种子；生产默认关闭，页面不再出现演示数据。 */
+    public boolean seedMockOnEmpty = false;
 
     /** 文件扫描间隔（秒），3–300；单个目录可覆盖。 */
     public int scanIntervalSec = 5;
@@ -111,6 +114,11 @@ public class PluginConfig {
         public int retentionDays = 7;
         /** 小时聚合保留天数。 */
         public int hourRetentionDays = 30;
+    }
+
+    public static class Security {
+        /** 16 字符 AES 密钥，首次启动生成并写入 config.json，之后不再变化。 */
+        public String aesKey = "";
     }
 
     public static class Database {

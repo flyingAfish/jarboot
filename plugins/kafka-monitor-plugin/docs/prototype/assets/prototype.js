@@ -1651,7 +1651,7 @@
         document.getElementById('cluster-modal-title').textContent = cluster ? '编辑 Kafka 集群' : '添加 Kafka 集群';
         document.getElementById('cluster-modal-hint').textContent = cluster
             ? '修改连接信息后重新拉取元数据；集群名称仅影响本地展示。'
-            : '连接信息加密保存；保存后通过 Admin API 拉取集群、Topic 与消费者组元数据。';
+            : '连接信息以 AES 密文保存在本机数据库，接口只返回掩码；保存后通过 Admin API 拉取集群、Topic 与消费者组元数据。';
         document.getElementById('cluster-name').value = cluster ? cluster.name : CLUSTER_DEFAULTS.name;
         document.getElementById('cluster-bootstrap').value = cluster ? cluster.bootstrap : CLUSTER_DEFAULTS.bootstrap;
         document.getElementById('cluster-env').value = cluster ? cluster.env : CLUSTER_DEFAULTS.env;

@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 import javax.sql.DataSource;
 
 /**
- * 建表与 mock 种子数据初始化。建表幂等；种子只在 {@code kafka_plugin_meta.seed_version} 缺失时执行。
+ * 建表与联调种子初始化。建表幂等；种子只在显式开启 {@code seedMockOnEmpty} 且 {@code kafka_plugin_meta.seed_version} 缺失时执行。
  */
 @Component
 public class SchemaInitializer {
@@ -36,7 +36,7 @@ public class SchemaInitializer {
             return;
         }
         execute(dataSource, "db/seed-mock.sql");
-        log.info("[kafka-monitor-plugin] mock 种子数据已写入 MySQL");
+        log.info("[kafka-monitor-plugin] 联调种子数据已写入 MySQL");
     }
 
     public synchronized void seed(JdbcTemplate jdbc) {

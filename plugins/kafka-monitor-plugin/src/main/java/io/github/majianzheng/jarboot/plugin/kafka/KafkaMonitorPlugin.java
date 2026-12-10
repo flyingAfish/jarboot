@@ -13,7 +13,7 @@ import org.springframework.stereotype.Component;
  * Spring 容器一起启动。前端资源由宿主解包到 {@code fe/kafka-monitor-plugin/}，
  * 页面入口为 {@code /kafka-monitor-plugin/index.html}。</p>
  *
- * <p>当前版本已接入插件独立 MySQL：启动时建表并按需灌入 mock 种子，监控统计与
+ * <p>当前版本已接入插件独立 MySQL：启动时建表；仅在显式开启种子开关时灌入联调数据，监控统计与
  * Kafka Admin 只读查询都通过 {@code /api/jarboot/plugin-kafka} 提供。真实 Kafka
  * AdminClient / SFTP 采集在后续版本接入。</p>
  */

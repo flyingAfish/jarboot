@@ -3,25 +3,25 @@ package io.github.majianzheng.jarboot.plugin.kafka.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import io.github.majianzheng.jarboot.api.constant.CommonConst;
-import io.github.majianzheng.jarboot.common.utils.AesUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
 /**
  * 配置读取与持久化。密码字段以 {@code AES:} 前缀保存，接口层只返回掩码。
+ *
+ * <p>凭据只使用 {@code config.json}：加载时读取密文，连接/采集时在内存中解密；
+ * AES 密钥由插件自己在首次启动时生成并写入 {@code security.aesKey}，
+ * 不再依赖 Jarboot 的 {@code .cache/secretKey16}，因此不会因为外部密钥轮换而失效。</p>
  */
 @Component
 public class PluginConfigStore {
     private static final Logger log = LoggerFactory.getLogger(PluginConfigStore.class);
-    private static final String AES_PREFIX = "AES:";
     private static final String CONFIG_DIR = "conf/kafka-monitor";
     private static final String CONFIG_FILE = "config.json";
 
@@ -49,71 +49,70 @@ public class PluginConfigStore {
     public synchronized void save(PluginConfig next) {
         try {
             Files.createDirectories(configPath.getParent());
-            PluginConfig copy = next;
-            if (copy.database.password != null && !copy.database.password.isEmpty()
-                && !copy.database.password.startsWith(AES_PREFIX)) {
-                copy.database.password = AES_PREFIX + AesUtils.encrypt(copy.database.password);
-            }
-            if (null != copy.sources) {
-                for (PluginConfig.Source source : copy.sources) {
-                    source.password = encryptSecret(source.password);
-                    source.privateKeyPassphrase = encryptSecret(source.privateKeyPassphrase);
-                }
-            }
+            ensureKey(next);
+            encryptCredentials(next);
             Path temp = configPath.resolveSibling(CONFIG_FILE + ".tmp");
-            mapper.writeValue(temp.toFile(), copy);
+            mapper.writeValue(temp.toFile(), next);
             Files.move(temp, configPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            this.config = copy;
+            this.config = next;
         } catch (Exception e) {
             log.warn("[kafka-monitor-plugin] 保存配置失败: {}", e.getMessage());
         }
     }
 
-    /** 目录密码/私钥口令按需解密；已经是明文（历史配置或环境变量注入）时原样返回。 */
+    /** 目录密码/私钥口令按需解密；兼容历史明文配置。 */
     public String decrypt(String value) {
-        if (value == null || value.isEmpty()) {
-            return "";
-        }
-        if (!value.startsWith(AES_PREFIX)) {
-            return value;
-        }
-        try {
-            return AesUtils.decrypt(value.substring(AES_PREFIX.length()));
-        } catch (Exception e) {
-            log.warn("[kafka-monitor-plugin] 目录凭据解密失败: {}", e.getMessage());
-            return "";
-        }
+        return CredentialCipher.decrypt(value, keyOf(config));
     }
 
-    private String encryptSecret(String value) {
-        if (value == null || value.isEmpty() || value.startsWith(AES_PREFIX)) {
-            return value;
-        }
-        return AES_PREFIX + AesUtils.encrypt(value);
+    /** 集群等数据库内凭据写入前统一走 AES，保证库里不落明文。 */
+    public String encrypt(String value) {
+        return CredentialCipher.encrypt(value, keyOf(config));
     }
 
+    /** 数据库密码只在连接 MySQL 时于内存中解密，不写回日志或接口。 */
     public String plainPassword() {
-        String password = config.database.password;
-        if (password == null || password.isEmpty()) {
-            return "";
-        }
-        if (password.startsWith(AES_PREFIX)) {
-            try {
-                return AesUtils.decrypt(password.substring(AES_PREFIX.length()));
-            } catch (Exception e) {
-                log.warn("[kafka-monitor-plugin] 数据库密码解密失败: {}", e.getMessage());
-                return "";
-            }
-        }
-        return password;
+        return CredentialCipher.decrypt(config.database.password, keyOf(config));
     }
 
     public Path path() {
         return configPath;
     }
 
+    private String keyOf(PluginConfig target) {
+        if (target == null || target.security == null || target.security.aesKey == null
+            || target.security.aesKey.isEmpty()) {
+            throw new IllegalStateException("config.json 缺少 security.aesKey，无法解密凭据");
+        }
+        return target.security.aesKey;
+    }
+
+    private void ensureKey(PluginConfig target) {
+        if (null == target.security) {
+            target.security = new PluginConfig.Security();
+        }
+        if (target.security.aesKey == null || target.security.aesKey.isEmpty()) {
+            target.security.aesKey = CredentialCipher.randomKey();
+            log.info("[kafka-monitor-plugin] 已生成插件 AES 密钥并写入 config.json");
+        }
+    }
+
+    private void encryptCredentials(PluginConfig target) {
+        String key = keyOf(target);
+        if (null != target.database) {
+            target.database.password = CredentialCipher.encrypt(target.database.password, key);
+        }
+        if (null != target.sources) {
+            for (PluginConfig.Source source : target.sources) {
+                source.password = CredentialCipher.encrypt(source.password, key);
+                source.privateKeyPassphrase = CredentialCipher.encrypt(source.privateKeyPassphrase, key);
+            }
+        }
+    }
+
     private PluginConfig load() {
         PluginConfig result = new PluginConfig();
+        boolean keyGenerated = false;
         if (Files.isRegularFile(configPath)) {
             try {
                 result = mapper.readValue(configPath.toFile(), PluginConfig.class);
@@ -131,8 +130,16 @@ public class PluginConfigStore {
                 result = new PluginConfig();
             }
         }
+        if (null == result.security) {
+            result.security = new PluginConfig.Security();
+        }
+        if (result.security.aesKey == null || result.security.aesKey.isEmpty()) {
+            result.security.aesKey = CredentialCipher.randomKey();
+            keyGenerated = true;
+            log.info("[kafka-monitor-plugin] 已生成插件 AES 密钥并写入 config.json");
+        }
         applyEnvironment(result);
-        if (!Files.isRegularFile(configPath)) {
+        if (!Files.isRegularFile(configPath) || keyGenerated) {
             save(result);
         }
         return result;
@@ -144,7 +151,7 @@ public class PluginConfigStore {
         db.port = intEnv("KAFKA_MONITOR_DB_PORT", db.port);
         db.name = env("KAFKA_MONITOR_DB_NAME", db.name);
         db.username = env("KAFKA_MONITOR_DB_USER", db.username);
-        db.password = env("KAFKA_MONITOR_DB_PASSWORD", db.password);
+        // 数据库密码只以 config.json 为准，不再接受环境变量覆盖，避免出现第二个配置来源
         db.params = env("KAFKA_MONITOR_DB_PARAMS", db.params);
         target.seedMockOnEmpty = booleanEnv("KAFKA_MONITOR_SEED_MOCK", target.seedMockOnEmpty);
     }
@@ -176,6 +183,6 @@ public class PluginConfigStore {
 
     private boolean booleanEnv(String name, boolean fallback) {
         String value = System.getenv(name);
-        return null == value || value.isEmpty() ? fallback : Boolean.parseBoolean(value);
+        return value == null || value.isEmpty() ? fallback : Boolean.parseBoolean(value);
     }
 }

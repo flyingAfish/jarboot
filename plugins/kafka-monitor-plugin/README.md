@@ -1,6 +1,6 @@
 # Kafka 生产消费监控插件
 
-Jarboot server 类型插件，提供 Kafka 生产/消费监控、Topic 明细、只读集群管理与消费延迟趋势。当前版本已接入插件 MySQL 与 Kafka Admin API；Admin 页对 `LIVE` 集群读取真实集群、Topic、分区副本和消费者组元数据，`DEMO` 种子集群保留为样例数据。
+Jarboot server 类型插件，提供 Kafka 生产/消费监控、Topic 明细、只读集群管理与消费延迟趋势。当前版本已接入插件 MySQL 与 Kafka Admin API；Admin 页对 `LIVE` 集群读取真实集群、Topic、分区副本和消费者组元数据，监控页与列表只展示真实采集/集群数据。
 
 > 文档示例中的 `192.0.2.x` 为测试地址，`test.topic.*` 为测试 Topic。
 
@@ -31,24 +31,25 @@ plugins/kafka-monitor-plugin/
     │           ├── index.html         # 页面入口
     │           ├── assets/app.css
     │           ├── assets/app.js
-    │           └── data/mock-data.js  # DEMO 集群种子数据
-    └── test/java/            # 快照解析 / 容量估算 / 查询护栏单测
+    │           ├── data/api-data.js   # 真实数据入口，请求 /bootstrap
+    │           └── data/mock-data.js  # 仅原型/种子使用，运行时页面不加载
+    └── test/java/            # 快照解析 / 容量估算 / 查询护栏 / 凭据单测
 ```
 
 ## 本地预览
 
-直接用浏览器打开：
+页面必须通过 Jarboot 插件入口访问，接口不可用时显示错误态和重试，不再回退演示数据：
 
 ```
-src/main/resources/page/index.html?theme=dark
+http://127.0.0.1:9899/kafka-monitor-plugin/index.html
 ```
 
 支持通过 URL 参数直达页面状态：
 
 - `?tab=overview|config|admin`
 - `?tab=admin&admin=overview|topics|groups|consumption`
-- `?cluster=test-node-02|prod-east|prod-west|test`
-- `?ctopic=risk-alert`
+- `?cluster=<集群 key>`
+- `?ctopic=<Topic 名称>`
 
 页面会优先读取父窗口通过 `postMessage` 传入的主题，也支持 URL 上的 `theme=dark|light`。
 
@@ -110,7 +111,7 @@ mvn -pl plugins/kafka-monitor-plugin -am test `
 - **跨机器**：SFTP 是主方案（密码或私钥），也可填 `LOCAL/MOUNT` 读本机或挂载目录；两台 HA 机器分别建目录并绑定不同 `nodeId`，页面按节点筛选。
 - **游标**：按文件字节位置 + 前 4KB 指纹续读，文件被覆盖或截断会从头重读，靠 `updateTs` 去重，不会重复计数。
 - **接口**：`GET/POST /directories`、`PUT/DELETE /directories/{id}`、`POST /directories/{id}/test|sync|enable`、`GET /stats/sources`、`POST /stats/refresh`、`PUT /config`（全局扫描间隔 3/5/15/30/60 秒）。
-- **安全**：目录密码与私钥口令以 `AES:` 加密保存，接口只返回 `******`；写操作挂 `KAFKA_MONITOR_ADMIN` 并记审计（不记录参数）。
+- **安全**：数据库密码、目录密码与私钥口令以 AES 密文保存在本机 `config.json`，接口只返回 `******`；AES 密钥首次启动生成到 `security.aesKey`，不依赖 Jarboot 的 `.cache/secretKey16`。Kafka 集群凭据同样以 AES 密文写入 `kafka_cluster` 表。写操作挂 `KAFKA_MONITOR_ADMIN` 并记审计（不记录参数）。配置文件需按最小权限保护。
 
 ## 采集配置页（P6）
 
@@ -184,11 +185,12 @@ mvn -pl plugins/kafka-monitor-plugin -am test `
 
 ## 兼容与验收（P10）
 
-- 真实环境：Kafka `0.11.0.2` 三 Broker（test-node-02:9092）+ `kafka-clients 3.6.1`；JDK 17 与 JDK 21 均启动通过；MySQL `5.5.49`；Windows 服务端 + test-node-02/03 Linux SFTP 采集端；Chrome/Edge 无头验收均无 JS 异常。
+- 真实环境：Kafka `0.11.0.2` 三 Broker（test-node-02:9092）+ `kafka-clients 3.6.1`；JDK 17 与 JDK 21 均启动通过；MySQL `5.5.49`（需开启 `innodb_large_prefix`、`innodb_file_format=Barracuda`）；Windows 服务端 + test-node-02/03 Linux SFTP 采集端；Chrome/Edge 无头验收均无 JS 异常。
 - 功能链路：概览 KPI/曲线/6 Topic、节点联动、近 1 小时/6 小时、消费曲线、Topic 60 行明细与悬停、Admin 15 Topic/`test_group`、组抽屉 Topic 筛选、采集配置 6 目录、深浅主题全部通过。
 - 修复：组详情带 `topic` 过滤时 `subscriptions` 字符串列表被误当 Map 导致 500；概览/Topic 查询未执行 7 天跨度护栏。
 - 未实测：Kafka 2.8/3.4/3.6 Broker 无实例；MySQL 8.0；SASL_SSL/Kerberos；Firefox/Safari/移动端。报告中保留缺口，不用客户端协议兼容替代 Broker 全矩阵结论。
 - 记录见 `docs/design.md` §17.16，截图 `docs/shots/p10-compat-*.png`；完整验收报告见 `docs/p10-acceptance-report.md`。
+- P12 全量验收（2026-12-10）：45 项 API 检查、19 项单测、Chrome/Edge、JDK 17/21 全部通过；报告见 `docs/p12-acceptance-report.md`，截图 `docs/shots/p12-*.png`。
 
 ## 当前边界
 

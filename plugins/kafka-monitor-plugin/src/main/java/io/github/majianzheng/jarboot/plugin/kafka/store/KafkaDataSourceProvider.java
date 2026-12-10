@@ -62,7 +62,14 @@ public class KafkaDataSourceProvider implements DisposableBean {
         hikari.setPoolName("kafka-monitor-pool");
         hikari.setJdbcUrl(db.jdbcUrl());
         hikari.setUsername(db.username);
-        hikari.setPassword(configStore.plainPassword());
+        try {
+            hikari.setPassword(configStore.plainPassword());
+        } catch (Exception e) {
+            lastError = e.getMessage();
+            close();
+            log.error("[kafka-monitor-plugin] 数据库密码解密失败，无法连接 MySQL: {}", e.getMessage());
+            return;
+        }
         hikari.setDriverClassName("com.mysql.cj.jdbc.Driver");
         hikari.setMaximumPoolSize(8);
         hikari.setMinimumIdle(1);

@@ -408,7 +408,8 @@ public class AdminQueryService {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("database", dataSource.statusText());
         data.put("clusterCount", jdbc().queryForObject("SELECT COUNT(*) FROM kafka_cluster", Long.class));
-        data.put("topicCount", jdbc().queryForObject("SELECT COUNT(*) FROM kafka_topic_meta", Long.class));
+        // 监控 Topic 以业务快照清单为准；topic_meta 可能残留历史/演示集群，不能当真实 Topic 数
+        data.put("topicCount", jdbc().queryForObject("SELECT COUNT(*) FROM kafka_monitor_topic", Long.class));
         data.put("minuteRows", jdbc().queryForObject("SELECT COUNT(*) FROM kafka_topic_minute", Long.class));
         data.put("lagRows", jdbc().queryForObject("SELECT COUNT(*) FROM kafka_partition_lag", Long.class));
         data.put("lastIngestAt", jdbc().queryForObject("SELECT MAX(updated_at) FROM kafka_topic_minute", Long.class));

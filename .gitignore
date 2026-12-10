@@ -35,3 +35,5 @@ components.d.ts
 /node_modules/yarn/preinstall.js
 /node_modules/yarn/README.md
 /node_modules/.package-lock.json
+/plugins/kafka-monitor-plugin/docs/shots/
+/plugins/kafka-monitor-plugin/docs/tools/

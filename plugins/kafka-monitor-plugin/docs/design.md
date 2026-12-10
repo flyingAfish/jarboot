@@ -109,7 +109,7 @@ Kafka 业务程序以高可用方式部署在两台机器上，两台运行同�
 | C1 | 插件与 Server 同 JVM，不能长时间阻塞公共线程池 | 采集、Admin 快照使用插件自建的有界线程池，禁止在请求线程里做全量扫描 |
 | C2 | 插件数据库固定 MySQL 8.0，需要独立连接与建表权限 | 插件自管 HikariCP + `JdbcTemplate`，不接管宿主的 Derby 数据源；MySQL 不可用时进入降级态，不拖垮 Server |
 | C3 | 两台机器同组消费，分区归属会变化，业务不上报分区 | 数据按“上报节点”存储，节点视角只做消费占比，不做分区归属推断；分区归属由 Admin 实时数据提供 |
-| C4 | 密码、私钥口令不能明文落盘或回显 | 使用 `AesUtils` 加密存储，接口只返回 `******` |
+| C4 | 密码、私钥口令不能通过接口回显，且不能依赖外部密钥文件 | 只保存在本机 `config.json`；接口只返回 `******`；配置文件按最小权限保护 |
 | C5 | Admin 只读，不能误触 Kafka 变更 | 后端只调用读 API；Controller 的 Kafka 数据接口全部 GET；集群 CRUD 只改本地配置 |
 | C6 | 页面要能承载 128+ Topic、24+ 消费者组、数千分区 | API 分页 + 前端渐进加载/虚拟滚动，禁止“前 10 / 128”截断 |
 | C7 | Admin 快照不能拖垮集群 | 60 秒 TTL、单飞刷新、批量元数据、失败保留旧快照 |
@@ -172,7 +172,7 @@ Admin 链路（独立）：
 | 模块 | 职责 | 关键类（建议） |
 | --- | --- | --- |
 | 插件入口 | 启动初始化、注册调度、关闭资源 | `KafkaMonitorPlugin` |
-| 配置 | 读写 `config.json`、加密/掩码、校验 | `PluginConfigStore`、`ConfigCrypto` |
+| 配置 | 读写 `config.json`、掩码、校验 | `PluginConfigStore`、`CredentialCodec` |
 | 采集源 | 枚举文件、读取增量、游标恢复 | `FileSource`、`LocalFileSource`、`SftpFileSource`、`MountFileSource` |
 | 解析 | 快照识别、map 展开、累计差/增量、时间归一、坏对象统计 | `SnapshotParser`、`CounterNormalizer`、`TopicSample` |
 | 入库 | 批量 upsert、计数状态、事务、保留清理 | `IngestService`、`SampleRepository`、`CounterStateRepository` |
@@ -340,9 +340,9 @@ Topic 键规则：
 | `host` / `port` | 默认 22 |
 | `username` | 登录用户 |
 | `authType` | `PASSWORD` / `PRIVATE_KEY` |
-| `password` | 密码，AES 加密存储 |
+| `password` | 密码，只保存在本机 `config.json` |
 | `privateKeyPath` | 私钥路径（服务器本地路径） |
-| `privateKeyPassphrase` | 私钥口令，AES 加密存储 |
+| `privateKeyPassphrase` | 私钥口令，只保存在本机 `config.json` |
 | `remoteDir` | 远程目录，绝对路径 |
 | `glob` | 默认 `*.json`，支持 `*.jsonl`、`*.json.gz` |
 | `recursive` | 是否递归，默认 false，最大深度 3 |
@@ -392,7 +392,7 @@ Topic 键规则：
 
 - `name` 唯一；`nodeId` 在同一监控域内唯一且必填（样例没有 node 字段，只能靠目录绑定；建议用主机名/实例名）。
 - `format=AUTO` 自动识别快照/旧 JSONL；`counterMode=CUMULATIVE` 对 `produceSuccess`、`consumeSuccess`、`produceFail` 三张 map 统一按当天累计做差，`DELTA` 按区间增量直接入库。
-- `authType=PASSWORD` 使用 `password`；`authType=PRIVATE_KEY` 使用 `privateKeyPath`，可选 `privateKeyPassphrase`；两类口令都 AES 加密保存。
+- `authType=PASSWORD` 使用 `password`；`authType=PRIVATE_KEY` 使用 `privateKeyPath`，可选 `privateKeyPassphrase`；两类口令只保存在本机 `config.json`。
 - `scanIntervalSec` 3–300，默认继承全局 5 秒；单目录可覆盖。
 - 保存前必须通过“测试连接”：能登录、能列目录、能读取最新文件前 3 行并解析出至少 1 条合法记录。
 - 密码/口令不回显；编辑时留空表示不修改。
@@ -481,8 +481,10 @@ for source in enabledSources:
 
 - 路径：`${JARBOOT_HOME}/conf/kafka-monitor/config.json`。
 - 内容：MySQL 连接、全局采集参数、监控目录、Kafka 集群、Lag 采集组策略。
-- 写入：临时文件 + `ATOMIC_MOVE`，保留 `config.json.bak`；POSIX 下权限 600。
-- 密码字段以 `AES:` 前缀保存 `AesUtils.encrypt` 结果；接口返回 `******`。
+- 写入：临时文件 + `ATOMIC_MOVE`；插件不自动生成备份，需要回滚时由部署方提前备份。
+- 数据库密码、目录密码、私钥口令和 Kafka 集群凭据统一以 `AES:` 前缀密文保存；配置文件的 AES 密钥是 `security.aesKey`，首次启动生成后固定，不依赖 `.cache/secretKey16`，也不接受 `KAFKA_MONITOR_DB_PASSWORD` 等环境变量覆盖。
+- 后端加载配置后只在内存中解密：连 MySQL、SFTP 和 Kafka AdminClient 时才还原明文；接口只返回 `******`。集群凭据写 `kafka_cluster` 表前同样先 AES 加密。
+- 旧密钥体系的 `AES:` 密文无法自动解密，升级后需在配置页重新填写一次凭据。
 
 MySQL 配置块：
 
@@ -493,7 +495,7 @@ MySQL 配置块：
     "port": 3306,
     "name": "jarboot_kafka_monitor",
     "username": "kafka_monitor",
-    "password": "AES:...",
+    "password": "",
     "params": "useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
   }
 }
@@ -506,7 +508,7 @@ MySQL 配置块：
 - 启动时连不上 MySQL：插件进入 `DB_DOWN` 降级态，页面显示连接错误和重试按钮；后台每 30 秒重试，不阻断 Jarboot 启动。
 - 顶层 `schemaVersion` 从 1 开始，旧文件缺省按 1 处理，读取后按版本迁移再写回；未知字段保留。
 
-> 注意：`AesUtils` 的密钥与当前机器绑定。把 `config.json` 拷到另一台机器后，密码需要重新输入；备份/迁移文档必须写明。
+> 注意：凭据只保存在本机 `config.json`，把该文件拷到另一台机器时凭据会一起迁移；请通过文件系统权限限制读取，不要提交到 Git。
 
 ### 6.2 数据库表
 
@@ -869,7 +871,7 @@ Topic 明细 4 张卡：
 - `PLAINTEXT`：无认证。
 - `SASL_PLAINTEXT` / `SASL_SSL`：`saslMechanism` = `PLAIN` / `SCRAM-SHA-256` / `SCRAM-SHA-512`；用户名、密码。
 - `SSL`：truststore 路径/密码；可选 keystore（双向认证）；默认 `ssl.endpoint.identification.algorithm=https`，如内网证书主机名不匹配，需管理员显式关闭并在页面标风险。
-- 所有密码/口令 AES 加密，接口掩码。
+- 所有密码/口令只保存在本机 `config.json`，接口掩码。
 
 `AdminClientPool` 规则：
 
@@ -1320,7 +1322,7 @@ Admin 二级 Tab：
   → 选择 SFTP（默认）
   → 填主机/用户/私钥
   → 测试连接：登录 → 列目录 → 读最新文件 → 解析 1 个快照对象
-  → 保存（密码 AES 加密）→ 立即扫描一次
+  → 保存（密码写入本机 config.json）→ 立即扫描一次
   → 目录卡片变“监听中”，显示最新文件/今日入库
 ```
 
@@ -1414,9 +1416,9 @@ Admin 二级 Tab：
 
 - 认证：沿用 Jarboot JWT Cookie；写接口要求 `ROLE_ADMIN`。
 - 授权：Admin 只读接口对所有登录用户开放；目录/集群/频率修改仅管理员。
-- 凭据：AES 加密；日志、异常、接口响应全部掩码；前端不把密码写 localStorage。
+- 凭据：只保存在本机 `config.json`；日志、异常、接口响应全部掩码；前端不把密码写 localStorage。
 - SFTP：默认严格 host key；私钥文件权限校验（POSIX 600）；禁止把私钥内容存 JSON。
-- MySQL：独立最小权限账号，密码 AES 加密；连接串不回显密码；禁止 `LOAD DATA LOCAL INFILE`。
+- MySQL：独立最小权限账号，密码只保存在本机 `config.json`；连接串不回显密码；禁止 `LOAD DATA LOCAL INFILE`。
 - Kafka：优先 TLS；SASL 密码不落日志；`AdminClient` 的 `client.id` 带插件前缀，便于审计。
 - Web：所有动态文本 `textContent`/转义，禁止 `innerHTML` 拼接用户输入；抽屉/表格渲染统一转义。
 - 审计：新增/编辑/删除目录、修改 MySQL 连接、修改频率、新增/编辑/删除集群、手动同步、加入 Lag 采集，全部记录操作人、时间、对象、结果。
@@ -1816,7 +1818,7 @@ plugins/kafka-monitor-plugin/
 | `parse/SnapshotParser`、`parse/Snapshot`、`parse/TopicSample` | AUTO/SNAPSHOT_JSON/JSONL 三种格式；单对象、数组、追加行；消费完整行、尾部半行留给下一轮 |
 | `collect/IngestRepository` | 分钟行、`counter_state`、`file_cursor` 同一事务提交；`INSERT … ON DUPLICATE KEY UPDATE produced=produced+VALUES(produced)` 支持同分钟多快照累加 |
 | `collect/SourceScanner` | 扫描线程 `kafka-scan-1`，tick 2 秒、按目录 `effectiveInterval` 节流；游标续读、指纹（前 4KB SHA-256）发现覆盖、连续失败 5 次置 ERROR、认证失败置 AUTH_FAILED 不再自动重试 |
-| `collect/DirectoryService` | 目录 CRUD、启停、连接测试、手动同步、状态汇总；密码保存加密、返回页面统一 `******` |
+| `collect/DirectoryService` | 目录 CRUD、启停、连接测试、手动同步、状态汇总；密码保存到本机 config.json、返回页面统一 `******` |
 | `store/PluginTransactions`、`KafkaDataSourceProvider.dataSource()` | 因连接池会被整体替换，事务模板按当前 HikariDataSource 临时构造，不缓存 |
 
 **新增接口**
