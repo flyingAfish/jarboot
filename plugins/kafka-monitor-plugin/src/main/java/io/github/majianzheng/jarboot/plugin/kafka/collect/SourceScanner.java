@@ -161,6 +161,11 @@ public class SourceScanner implements org.springframework.beans.factory.Disposab
         runtime.lastScanAt = startedAt;
         runtime.error = null;
         runtime.state = "SCANNING";
+        // 运行卡展示“本轮扫描”结果；失败/入库/跳过都按本轮重置，避免历史错误一直挂着
+        runtime.failed = 0;
+        runtime.inserted = 0;
+        runtime.skipped = 0;
+        runtime.files = 0;
         try {
             FileSource fileSource = createSource(source, configStore);
             List<FileEntry> entries;

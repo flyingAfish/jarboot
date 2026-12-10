@@ -8,8 +8,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'">
     <title>Kafka 生产消费监控</title>
-    <script src="assets/theme-init.js?v=20261209d"></script>
-    <link rel="stylesheet" href="assets/app.css?v=20261209d">
+    <script src="assets/theme-init.js?v=20261210c"></script>
+    <link rel="stylesheet" href="assets/app.css?v=20261210c">
 </head>
 <body>
 <main class="page">
@@ -60,9 +60,7 @@
             <label class="mini-select">
                 节点
                 <select data-node-select>
-                    <option value="all">全部节点（2 台）</option>
-                    <option value="node-1">node-1 · 10.20.8.31</option>
-                    <option value="node-2">node-2 · 10.20.8.42</option>
+                    <option value="all">全部节点</option>
                 </select>
             </label>
             <span class="flex"></span>
@@ -178,9 +176,7 @@
             <label class="mini-select">
                 节点
                 <select data-node-select>
-                    <option value="all">全部节点（2 台）</option>
-                    <option value="node-1">node-1 · 10.20.8.31</option>
-                    <option value="node-2">node-2 · 10.20.8.42</option>
+                    <option value="all">全部节点</option>
                 </select>
             </label>
             <span class="flex"></span>
@@ -295,7 +291,7 @@
                         <span class="cluster-logo">K</span>
                         <div class="admin-title-text">
                             <div class="admin-name-line">
-                                <span class="admin-name" id="admin-name">prod-east</span>
+                                <span class="admin-name" id="admin-name">—</span>
                                 <span class="tag node" id="admin-env">生产</span>
                                 <span class="state" id="admin-state">健康</span>
                             </div>
@@ -317,7 +313,7 @@
 
                 <div class="sub-tabs">
                     <button class="is-active" type="button" data-admin-tab="overview">集群概览</button>
-                    <button type="button" data-admin-tab="topics">Topics <span class="count-pill" id="admin-topic-pill">128</span></button>
+                    <button type="button" data-admin-tab="topics">Topics <span class="count-pill" id="admin-topic-pill">0</span></button>
                     <button type="button" data-admin-tab="groups">消费者组 <span class="count-pill" id="admin-group-pill">24</span></button>
                     <button type="button" data-admin-tab="consumption">Topic 消费情况</button>
                 </div>
@@ -399,15 +395,15 @@
                 <article class="card side-card">
                     <div class="card-head" style="margin-bottom:2px">
                         <h2>MySQL 连接</h2>
-                        <span class="state" id="mysql-status">已连接</span>
+                        <span class="state off" id="mysql-status">未连接</span>
                     </div>
                     <dl class="kv">
-                        <div><dt>地址</dt><dd class="mono" id="mysql-host">10.20.8.31:3306</dd></div>
-                        <div><dt>版本</dt><dd id="mysql-version">MySQL 8.0</dd></div>
-                        <div><dt>库名</dt><dd class="mono" id="mysql-name">jarboot_kafka_monitor</dd></div>
-                        <div><dt>账号</dt><dd class="mono" id="mysql-username">kafka_monitor</dd></div>
-                        <div><dt>连接池</dt><dd id="mysql-pool">8 连接 · 空闲 6</dd></div>
-                        <div><dt>建表版本</dt><dd id="mysql-schema">v3 · 22 张表</dd></div>
+                        <div><dt>地址</dt><dd class="mono" id="mysql-host">—</dd></div>
+                        <div><dt>版本</dt><dd id="mysql-version">—</dd></div>
+                        <div><dt>库名</dt><dd class="mono" id="mysql-name">—</dd></div>
+                        <div><dt>账号</dt><dd class="mono" id="mysql-username">—</dd></div>
+                        <div><dt>连接池</dt><dd id="mysql-pool">—</dd></div>
+                        <div><dt>建表版本</dt><dd id="mysql-schema">—</dd></div>
                     </dl>
                     <p class="hint config-feedback" id="mysql-feedback" hidden></p>
                     <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
@@ -603,11 +599,11 @@
                 </label>
             </div>
 
-            <p class="hint">保存后默认暂停；列表里点「启用」后再点「测试连接」，通过后保持启用即可开始采集。凭据加密保存，接口只返回掩码。</p>
+            <p class="hint">保存后默认暂停；列表里点「启用」后再点「测试连接」，通过后保持启用即可开始采集。凭据以 AES 密文保存在本机 config.json，接口只返回掩码。</p>
             <div class="test-result" id="dir-test-result" hidden></div>
         </div>
         <div class="modal-foot">
-            <span class="left">目录配置保存在插件 conf，密码 AES 加密</span>
+            <span class="left">目录配置和凭据以 AES 密文保存在插件 conf/kafka-monitor/config.json，接口只返回掩码</span>
             <button class="btn ghost" type="button" data-close-dialog>取消</button>
             <button class="btn ghost" type="button" id="dir-test" hidden>测试连接</button>
             <button class="btn primary" type="button" id="dir-save">保存目录</button>
@@ -636,7 +632,7 @@
         <div class="modal-head">
             <div>
                 <h2 id="cluster-modal-title">添加 Kafka 集群</h2>
-                <p class="hint" id="cluster-modal-hint">连接信息加密保存；保存后通过 Admin API 拉取集群、Topic 与消费者组元数据。</p>
+                <p class="hint" id="cluster-modal-hint">连接信息以 AES 密文保存在本机数据库，接口只返回掩码；保存后通过 Admin API 拉取集群、Topic 与消费者组元数据。</p>
             </div>
             <button class="modal-close" type="button" data-close-cluster aria-label="关闭">×</button>
         </div>
@@ -716,7 +712,7 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M20 6L9 17l-5-5"/>
                 </svg>
-                连接成功 · 3 brokers · 128 topics · 24 consumer groups
+                尚未测试连接
             </div>
         </div>
         <div class="modal-foot">
@@ -739,7 +735,7 @@
             <button class="modal-close" type="button" data-close-delete aria-label="关闭">×</button>
         </div>
         <div class="modal-body">
-            <p class="delete-copy">确认删除 <b class="mono" id="delete-cluster-name">prod-east</b>？</p>
+            <p class="delete-copy">确认删除 <b class="mono" id="delete-cluster-name">—</b>？</p>
             <ul class="delete-list">
                 <li>该集群在 Admin 中的 Broker、Topic 与消费者组视图将不可见</li>
                 <li>已配置的监控目录与历史统计不受影响，可重新接入</li>
@@ -808,7 +804,7 @@
             <button class="modal-close" type="button" data-close-rebuild aria-label="关闭">×</button>
         </div>
         <div class="modal-body">
-            <p class="delete-copy">确认重建 <b class="mono" id="mysql-rebuild-name">jarboot_kafka_monitor</b> 的表结构？</p>
+            <p class="delete-copy">确认重建 <b class="mono" id="mysql-rebuild-name">—</b> 的表结构？</p>
             <ul class="delete-list">
                 <li>插件表内现有集群、Topic、消费者组、统计与 Lag 数据会被清空</li>
                 <li>重建后按 seedMockOnEmpty 配置决定是否灌入联调种子数据</li>
@@ -823,8 +819,7 @@
     </div>
 </div>
 
-<script src="data/mock-data.js?v=20261209d"></script>
-<script src="data/api-data.js?v=20261209d"></script>
+<script src="data/api-data.js?v=20261210c"></script>
 </body>
 </html>
 

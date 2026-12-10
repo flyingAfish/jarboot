@@ -1,13 +1,7 @@
-# 前端 mock 数据
+# 演示数据（仅原型与本地种子）
 
-`mock-data.js` 从 `docs/prototype` 提取，包含：
+`mock-data.js` 只用于 `docs/prototype` 原型预览和 `scripts/generate-seed.mjs` 生成联调种子数据，**不再由插件运行页加载**。
 
-- Topic 基础信息与失败数；
-- 两台节点及消费占比权重；
-- Kafka Admin 的三个集群、Broker、Topic、消费者组；
-- Topic 名称池（用于把少量 Topic 扩到集群声明的总数）；
-- 消费者组名称池与 Lag 曲线调色板。
+插件页 `index.html` 现在只加载 `data/api-data.js`，由它请求 `/api/jarboot/plugin-kafka/bootstrap` 获取真实的 MySQL 数据；接口不可用时页面进入错误态并允许重试、编辑配置，不会展示本文件中的演示数据。
 
-页面入口 `index.html` 先加载本文件，再加载 `assets/app.js`。接入后端后，把 `app.js` 中的数据读取替换为接口请求，并删除本目录即可。
-
-注意：当前分钟曲线仍由 `app.js` 基于这些参数模拟生成，不是真实上报数据。
+因此不要把 `mock-data.js` 重新引入运行时页面，也不要用它冒充业务数据。

@@ -1,8 +1,8 @@
 package io.github.majianzheng.jarboot.plugin.kafka.query;
 
 import io.github.majianzheng.jarboot.common.JarbootException;
-import io.github.majianzheng.jarboot.common.utils.AesUtils;
 import io.github.majianzheng.jarboot.plugin.kafka.admin.KafkaAdminService;
+import io.github.majianzheng.jarboot.plugin.kafka.config.PluginConfigStore;
 import io.github.majianzheng.jarboot.plugin.kafka.store.KafkaDataSourceProvider;
 import org.springframework.stereotype.Service;
 
@@ -16,14 +16,16 @@ import java.util.Map;
  */
 @Service
 public class ClusterAdminService {
-    private static final String AES_PREFIX = "AES:";
 
     private final KafkaDataSourceProvider dataSource;
     private final KafkaAdminService kafkaAdminService;
+    private final PluginConfigStore configStore;
 
-    public ClusterAdminService(KafkaDataSourceProvider dataSource, KafkaAdminService kafkaAdminService) {
+    public ClusterAdminService(KafkaDataSourceProvider dataSource, KafkaAdminService kafkaAdminService,
+                               PluginConfigStore configStore) {
         this.dataSource = dataSource;
         this.kafkaAdminService = kafkaAdminService;
+        this.configStore = configStore;
     }
 
     public List<Map<String, Object>> list() {
@@ -65,8 +67,8 @@ public class ClusterAdminService {
                 + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             key, name, text(body, "env", "生产"), "健康", bootstrap, text(body, "version", null),
             text(body, "clusterId", null), intValue(body, "controller", 0), protocol, security,
-            text(body, "username", null), encrypt(text(body, "password", null)),
-            text(body, "truststore", null), encrypt(text(body, "truststorePassword", null)),
+            text(body, "username", null), configStore.encrypt(text(body, "password", null)),
+            text(body, "truststore", null), configStore.encrypt(text(body, "truststorePassword", null)),
             intValue(body, "timeoutMs", 12000), intValue(body, "rf", 3), 0, 0, 0, 0, 0, 0,
             nextSort(), now, now, "LIVE");
         kafkaAdminService.invalidate(key);
@@ -195,21 +197,7 @@ public class ClusterAdminService {
             return;
         }
         sets.add(column + " = ?");
-        args.add(encrypt(value));
-    }
-
-    private String encrypt(String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        if (value.startsWith(AES_PREFIX)) {
-            return value;
-        }
-        try {
-            return AES_PREFIX + AesUtils.encrypt(value);
-        } catch (Exception e) {
-            throw new JarbootException(500, "凭据加密失败: " + e.getMessage());
-        }
+        args.add(configStore.encrypt(value));
     }
 
     private String protocolOf(String security) {

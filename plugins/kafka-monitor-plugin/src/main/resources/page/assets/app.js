@@ -7,14 +7,14 @@
 
     var params = new URLSearchParams(window.location.search);
 
-    /* ================= 基础数据（data/mock-data.js） ================= */
+    /* ================= 基础数据（bootstrap 接口，页面不再加载 mock） ================= */
     var DATA = window.KAFKA_MOCK_DATA;
     if (!DATA) {
         document.body.innerHTML = '<main class="page"><article class="card"><h2>数据未加载</h2>'
-            + '<p class="hint">请确认 data/mock-data.js 已随页面一起部署。</p></article></main>';
+            + '<p class="hint">后端未返回监控数据，请刷新页面或检查插件服务是否正常。</p></article></main>';
         return;
     }
-    var DATA_SOURCE = DATA.source === 'mysql' ? 'MySQL · kafka_topic_minute' : 'stats-2026-12-04.json';
+    var DATA_SOURCE = DATA.source === 'mysql' ? 'MySQL · kafka_topic_minute' : '未连接';
     var API_MODE = DATA.source === 'mysql';
     var API_CACHE = Object.create(null);
     var API_PENDING = Object.create(null);
@@ -1199,6 +1199,18 @@
     function renderTopic(force) {
         var range = RANGES[rangeKey];
         var topic = topicMeta();
+        if (!topic) {
+            // 接口为空或不可用时没有任何 Topic，不能继续读取 topic.key
+            document.getElementById('crumb-topic').textContent = '—';
+            document.getElementById('topic-name').textContent = '暂无 Topic';
+            document.getElementById('topic-avatar').textContent = '—';
+            document.getElementById('topic-parts').textContent = '—';
+            renderApiPlaceholder('topic', 'state-topic',
+                'topic|empty|' + rangeKey + '|' + nodeKey, function () {
+                    renderTopic(true);
+                });
+            return;
+        }
         var api = loadTopicApi(topic.key, function () {
             renderTopic();
         }, force);
@@ -2451,19 +2463,18 @@
 
     function openMysqlEdit() {
         if (!API_MODE) {
-            notify('当前为本地预览模式，未连接后端接口。');
+            notify('当前没有连接到插件后端，无法编辑配置。');
             return;
         }
-        loadMysqlConfig(function () {
-            var data = mysqlConfig || {};
-            document.getElementById('mysql-host-input').value = data.host || '';
-            document.getElementById('mysql-port-input').value = data.port || 3306;
-            document.getElementById('mysql-name-input').value = data.name || '';
-            document.getElementById('mysql-user-input').value = data.username || '';
-            document.getElementById('mysql-password-input').value = '';
-            mysqlFeedback('');
-            mysqlEditMask.hidden = false;
-        });
+        // 后端暂时不可用时也要能打开表单，不能用接口回调来决定是否弹窗
+        var data = mysqlConfig || {};
+        document.getElementById('mysql-host-input').value = data.host || '';
+        document.getElementById('mysql-port-input').value = data.port || 3306;
+        document.getElementById('mysql-name-input').value = data.name || '';
+        document.getElementById('mysql-user-input').value = data.username || '';
+        document.getElementById('mysql-password-input').value = '';
+        mysqlFeedback('');
+        mysqlEditMask.hidden = false;
     }
 
     function closeMysqlEdit() {
@@ -3295,7 +3306,7 @@
         document.getElementById('cluster-modal-title').textContent = cluster ? '编辑 Kafka 集群' : '添加 Kafka 集群';
         document.getElementById('cluster-modal-hint').textContent = cluster
             ? '修改连接信息后重新拉取元数据；集群名称仅影响本地展示。'
-            : '连接信息加密保存；保存后通过 Admin API 拉取集群、Topic 与消费者组元数据。';
+            : '连接信息以 AES 密文保存在本机数据库，接口只返回掩码；保存后通过 Admin API 拉取集群、Topic 与消费者组元数据。';
         document.getElementById('cluster-name').value = cluster ? cluster.name : CLUSTER_DEFAULTS.name;
         document.getElementById('cluster-bootstrap').value = cluster ? cluster.bootstrap : CLUSTER_DEFAULTS.bootstrap;
         document.getElementById('cluster-env').value = cluster ? cluster.env : CLUSTER_DEFAULTS.env;

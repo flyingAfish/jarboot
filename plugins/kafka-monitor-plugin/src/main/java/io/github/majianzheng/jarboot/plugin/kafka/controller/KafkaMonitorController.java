@@ -32,7 +32,7 @@ import java.util.Map;
 /**
  * Kafka 监控插件接口，统一前缀 {@code /api/jarboot/plugin-kafka}。
  *
- * <p>当前阶段数据来自插件 MySQL（mock 种子）；Kafka AdminClient 的真实接入放在后续版本。
+ * <p>当前阶段数据来自插件 MySQL（真实采集与 Kafka Admin 数据）；Admin 集群元数据由 AdminClient 实时读取。
  * 所有接口返回 {@code ResponseVo{code,msg,success,data}}。</p>
  */
 @RestController

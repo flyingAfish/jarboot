@@ -1,6 +1,6 @@
 package io.github.majianzheng.jarboot.plugin.kafka.admin;
 
-import io.github.majianzheng.jarboot.common.utils.AesUtils;
+import io.github.majianzheng.jarboot.plugin.kafka.config.PluginConfigStore;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.config.SaslConfigs;
@@ -16,9 +16,13 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class AdminClientPool {
     private static final long IDLE_TTL_MS = 5 * 60_000L;
-    private static final String AES_PREFIX = "AES:";
 
     private final Map<String, Entry> clients = new ConcurrentHashMap<>();
+    private final PluginConfigStore configStore;
+
+    public AdminClientPool(PluginConfigStore configStore) {
+        this.configStore = configStore;
+    }
 
     public AdminClient get(Map<String, Object> cluster) {
         String key = text(cluster.get("cluster_key"));
@@ -65,7 +69,7 @@ public class AdminClientPool {
                 mechanism = detail.substring(detail.indexOf(" · ") + 3).trim();
             }
             String username = text(cluster.get("security_username"));
-            String password = decrypt(text(cluster.get("security_password")));
+            String password = configStore.decrypt(text(cluster.get("security_password")));
             props.put(SaslConfigs.SASL_MECHANISM, mechanism);
             props.put(SaslConfigs.SASL_JAAS_CONFIG, jaas(username, password));
         }
@@ -74,7 +78,7 @@ public class AdminClientPool {
             String truststore = text(cluster.get("truststore_path"));
             if (truststore != null && !truststore.isBlank()) {
                 props.put(SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG, truststore);
-                String truststorePassword = decrypt(text(cluster.get("truststore_password")));
+                String truststorePassword = configStore.decrypt(text(cluster.get("truststore_password")));
                 if (truststorePassword != null && !truststorePassword.isBlank()) {
                     props.put(SslConfigs.SSL_TRUSTSTORE_PASSWORD_CONFIG, truststorePassword);
                 }
@@ -88,20 +92,6 @@ public class AdminClientPool {
         String pass = password == null ? "" : password.replace("\\", "\\\\").replace("\"", "\\\"");
         return "org.apache.kafka.common.security.plain.PlainLoginModule required username=\"" + user
             + "\" password=\"" + pass + "\";";
-    }
-
-    private String decrypt(String value) {
-        if (value == null || value.isBlank()) {
-            return "";
-        }
-        if (!value.startsWith(AES_PREFIX)) {
-            return value;
-        }
-        try {
-            return AesUtils.decrypt(value.substring(AES_PREFIX.length()));
-        } catch (Exception e) {
-            return "";
-        }
     }
 
     private String text(Object value) {
