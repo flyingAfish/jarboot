@@ -1,3 +1,5 @@
+// 必须位于所有业务依赖之前，确保 Vue/Pinia 等运行时执行时补丁已生效。
+import './polyfills';
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import ElementPlus from 'element-plus';
