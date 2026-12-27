@@ -97,6 +97,12 @@ public class AiChatController {
     /** 上传附件（multipart/form-data，字段名 file）。 */
     @PostMapping("/files")
     public ResponseVo<AiAttachment> uploadFile(@RequestParam("file") MultipartFile file) throws IOException {
+        // 附件上限在插件自身校验（见 AiAttachmentService.MAX_BYTES）。
+        // 注意：不要在插件里定义 MultipartConfigElement，servlet 容器只有一份 multipart 配置，
+        // 定义后会覆盖宿主的 spring.servlet.multipart.*（升级包等大文件上传会被插件的小上限拒绝）。
+        if (file.getSize() > AiAttachmentService.MAX_BYTES) {
+            return HttpResponseUtils.error("文件超过 20MB 上限");
+        }
         return HttpResponseUtils.success(attachmentService.save(
                 file.getInputStream(), file.getOriginalFilename(), file.getContentType()));
     }

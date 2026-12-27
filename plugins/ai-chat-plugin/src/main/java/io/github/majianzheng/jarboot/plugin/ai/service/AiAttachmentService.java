@@ -30,7 +30,8 @@ public class AiAttachmentService {
     private static final Logger log = LoggerFactory.getLogger(AiAttachmentService.class);
     private static final String DIR = "uploads";
     /** 单文件上限 20MB */
-    private static final long MAX_BYTES = 20L * 1024 * 1024;
+    /** 单个附件大小上限（20MB），由插件自身校验，不依赖容器的 multipart 配置 */
+    public static final long MAX_BYTES = 20L * 1024 * 1024;
     /** 文本提取上限（字符） */
     private static final int MAX_TEXT_CHARS = 30000;
     /** 可直接按文本解析的扩展名 */

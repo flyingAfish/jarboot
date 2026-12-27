@@ -13,6 +13,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 /**
  * @author majianzheng
@@ -45,6 +46,12 @@ public class JarbootExceptionHandler {
         return ResponseEntity.status(HttpStatus.OK).body(HttpResponseUtils.error(e.getErrorCode(), e.getMessage()));
     }
 
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ResponseSimple> handleMaxUploadSizeExceededException(MaxUploadSizeExceededException e) {
+        LOGGER.error(e.getMessage());
+        return ResponseEntity.status(HttpStatus.OK).body(HttpResponseUtils.error(HttpStatus.PAYLOAD_TOO_LARGE.value(),
+                "上传文件超过大小限制：" + e.getMaxUploadSize() / (1024 * 1024) + "MB"));
+    }
     @ExceptionHandler(JarbootRunException.class)
     public ResponseEntity<ResponseSimple> handleJarbootRunException(JarbootRunException e) {
         LOGGER.error(e.getMessage(), e);

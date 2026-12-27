@@ -5,6 +5,8 @@
 - jarboot-agent 的普通 jar 也写入 Premain-Class / Agent-Class 等 manifest 属性，避免误用不带这些属性的 jar 时报 `Failed to find Premain-Class manifest attribute`
 - demo-server 自动检测桌面环境：无 DISPLAY / 无图形库 / 设置了 java.awt.headless 时与 Docker 模式一致，仅运行控制台逻辑，不再抛 `HeadlessException`
 - Linux 下服务进程的 stderr 不再直接丢弃，而是写入 `$JARBOOT_HOME/logs/<服务sid>.startup.log`；等待连接超时时控制台回显该日志与 jarboot-agent.log 的末尾内容，不再只提示 `connect timeout!`。同时也避免了后台进程 stderr 写入无人读取的管道、输出过多时被阻塞的问题
+- 修复安装 AI 助手插件后在线升级/上传安装包失败（`MaxUploadSizeExceededException`，超过 25MB 即被拒绝）的问题：插件不应定义全局的 `MultipartConfigElement`，否则会覆盖主体的 `spring.servlet.multipart.*`（512MB）；现 AI 插件的附件 20MB 上限改为在插件接口内自行校验
+- 上传文件超过大小限制时返回可读的提示（含当前上限），不再抛出 500 与冗长堆栈
 ### 安全加固
 - 服务启动日志路径中的服务 sid 改为白名单校验（与启动脚本一致），拒绝 `../`、分隔符、控制字符等非法值
 
