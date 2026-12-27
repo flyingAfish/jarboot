@@ -21,6 +21,28 @@ import java.util.Collections;
  * 复用系统现有的 AES/GCM 密钥与 {@link AesUtils} 解密，并将明文以高优先级属性源放回环境，
  * 供 {@code spring.datasource.password} 占位符解析和数据源初始化使用。</p>
  *
+ * 在 Linux 部署目录用目标机器的 `.cache/secretKey16` 生成，**密文不能用其他机器的密钥生成后直接搬过来**。
+ *      cd /你的/jarboot安装目录
+ *      export JARBOOT_HOME="$PWD"
+ *
+ *      read -rsp '请输入数据库明文密码: ' DB_PLAIN; echo
+ *      export DB_PLAIN
+ *
+ *      JSHELL_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}jshell"
+ *
+ *      "$JSHELL_BIN" -q --class-path "components/lib/*" - <<'EOF'
+ *      var cipher = io.github.majianzheng.jarboot.common.utils.AesUtils.encrypt(System.getenv("DB_PLAIN"));
+ *      System.out.println("ENC(" + cipher + ")");
+ *      /exit
+ *      EOF
+ *
+ *      unset DB_PLAIN
+ *
+ * 输出类似：
+ *      ENC(v2:xxxxxxxxxxxxxxxxxxxxxxxx)
+ * 配置到 `conf/jarboot.properties`：
+ *      jarboot.db.password=ENC(v2:xxxxxxxxxxxxxxxxxxxxxxxx)
+ *
  * <p>未使用 {@code ENC(...)} 包裹的历史明文配置保持原样，避免影响现有部署。</p>
  */
 @Slf4j
