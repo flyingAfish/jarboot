@@ -32,6 +32,15 @@ public class JwtTokenManager {
 
     @Value("${jarboot.token.secret.key:SecretKey012345678901234567899876543210012345678901234567890123456789}")
     private String secretKey;
+
+    /** 是否开启浏览器会话滑动续期。 */
+    @Value("${jarboot.token.renew.enabled:true}")
+    private boolean renewEnabled;
+
+    /** 剩余有效期占总有效期的比例低于该阈值时触发续期。 */
+    @Value("${jarboot.token.renew.threshold-ratio:0.5}")
+    private double renewThresholdRatio;
+
     @Resource
     private UserDao userDao;
     private byte[] secretKeyBytes;
@@ -89,18 +98,80 @@ public class JwtTokenManager {
     }
 
     /**
+     * 获取当前配置的登录Token有效期（秒）。
+     * @return Token有效期秒数
+     */
+    public long getExpireSeconds() {
+        return expireSeconds;
+    }
+
+    /**
+     * 解析并验签JWT，返回其中的声明。
+     * @param token JWT字符串
+     * @return JWT声明
+     */
+    public Claims parseClaims(String token) {
+        return Jwts.parserBuilder().setSigningKey(getSecretKeyBytes()).build()
+                .parseClaimsJws(token).getBody();
+    }
+
+    /**
+     * 判断有效Token是否进入滑动续期窗口。
+     * <p>
+     * 无过期时间的Token（如未设置过期时间的OpenAPI Token）不参与浏览器会话续期。
+     * </p>
+     * @param claims 已验签的JWT声明
+     * @return true表示剩余有效期低于阈值，应签发新的会话Token
+     */
+    public boolean shouldRenew(Claims claims) {
+        if (!renewEnabled || null == claims || null == claims.getExpiration()) {
+            return false;
+        }
+        long remainingMillis = claims.getExpiration().getTime() - System.currentTimeMillis();
+        if (remainingMillis <= 0) {
+            return false;
+        }
+        double thresholdRatio = renewThresholdRatio;
+        if (thresholdRatio <= 0 || thresholdRatio >= 1) {
+            thresholdRatio = 0.5D;
+        }
+        long thresholdMillis = (long) (expireSeconds * 1000L * thresholdRatio);
+        return remainingMillis <= thresholdMillis;
+    }
+
+    /**
+     * 基于原Token声明续期，仅替换过期时间。
+     * <p>
+     * 不重新查询用户角色，避免滑动续期改变既有Token中的权限快照。
+     * </p>
+     * @param claims 原Token声明
+     * @return 重新签名后的JWT
+     */
+    public String renewToken(Claims claims) {
+        Date validity = new Date(System.currentTimeMillis() + expireSeconds * 1000L);
+        return Jwts.builder().setClaims(claims).setExpiration(validity)
+                .signWith(Keys.hmacShaKeyFor(getSecretKeyBytes()), SignatureAlgorithm.HS256).compact();
+    }
+
+    /**
      * Get auth Info.
      *
      * @param token token
      * @return auth info
      */
     public Authentication getAuthentication(String token) {
-        Claims claims = Jwts.parserBuilder().setSigningKey(getSecretKeyBytes()).build()
-                .parseClaimsJws(token).getBody();
-        
+        return getAuthentication(parseClaims(token));
+    }
+
+    /**
+     * 根据已解析的JWT声明构造Spring Security认证信息。
+     * @param claims JWT声明
+     * @return 认证信息
+     */
+    public Authentication getAuthentication(Claims claims) {
         List<GrantedAuthority> authorities = AuthorityUtils
                 .commaSeparatedStringToAuthorityList((String) claims.get(AuthConst.AUTHORITIES_KEY));
-        
+
         User principal = new User(claims.getSubject(), StringUtils.EMPTY, authorities);
         return new UsernamePasswordAuthenticationToken(principal, StringUtils.EMPTY, authorities);
     }

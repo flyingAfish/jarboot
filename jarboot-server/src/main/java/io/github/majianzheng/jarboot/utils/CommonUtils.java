@@ -198,18 +198,32 @@ public class CommonUtils {
         return String.format("%08x%08x", code1.hashCode(), code2.hashCode());
     }
 
-    public static String getToken(HttpServletRequest request) {
+    /**
+     * 从请求 Cookie 中读取指定名称的 Cookie 值。
+     * @param request HTTP请求
+     * @param cookieName Cookie名称
+     * @return Cookie值；不存在时返回 {@code null}
+     */
+    public static String getCookieValue(HttpServletRequest request, String cookieName) {
         Cookie[] cookies = request.getCookies();
-        if (cookies != null) {
-            for (Cookie cookie : cookies) {
-                if (AuthConst.TOKEN_COOKIE_NAME.equals(cookie.getName())) {
-                    String token = cookie.getValue();
-                    if (token.startsWith(AuthConst.TOKEN_PREFIX)) {
-                        token = token.substring(AuthConst.TOKEN_PREFIX.length());
-                    }
-                    return token;
-                }
+        if (cookies == null) {
+            return null;
+        }
+        for (Cookie cookie : cookies) {
+            if (cookieName.equals(cookie.getName())) {
+                return cookie.getValue();
             }
+        }
+        return null;
+    }
+
+    public static String getToken(HttpServletRequest request) {
+        String cookieToken = getCookieValue(request, AuthConst.TOKEN_COOKIE_NAME);
+        if (null != cookieToken) {
+            if (cookieToken.startsWith(AuthConst.TOKEN_PREFIX)) {
+                cookieToken = cookieToken.substring(AuthConst.TOKEN_PREFIX.length());
+            }
+            return cookieToken;
         }
         String bearerToken = request.getHeader(AuthConst.AUTHORIZATION_HEADER);
         if (!StringUtils.isBlank(bearerToken)) {
