@@ -1,3 +1,6 @@
+<!--
+  Topic 消费详情：分区位点、消费 Lag 与趋势分析。
+-->
 <template>
   <div class="km-view">
     <div class="km-crumb">

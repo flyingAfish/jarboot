@@ -1,3 +1,6 @@
+<!--
+  生产消费速率图组件。
+-->
 <template>
   <div ref="wrapRef" class="km-chart">
     <svg v-if="points.length" :width="width" :height="height" class="km-chart-svg" @mousemove="onMove" @mouseleave="hoverIndex = -1">

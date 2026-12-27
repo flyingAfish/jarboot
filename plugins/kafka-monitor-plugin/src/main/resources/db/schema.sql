@@ -249,7 +249,7 @@ CREATE TABLE IF NOT EXISTS kafka_schema_version (
 
 CREATE TABLE IF NOT EXISTS kafka_plugin_meta (
     meta_key   VARCHAR(64)  NOT NULL,
-    meta_value VARCHAR(1024) NOT NULL,
+    meta_value TEXT NOT NULL,
     updated_at BIGINT       NOT NULL,
     PRIMARY KEY (meta_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin ROW_FORMAT=DYNAMIC;

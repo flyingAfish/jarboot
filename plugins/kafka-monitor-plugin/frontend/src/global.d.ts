@@ -7,14 +7,22 @@ export {};
 declare global {
   interface Window {
     Jarboot?: {
+      /** vue。 */
       vue: typeof import('vue');
+      /** request。 */
       request: any;
+      /** element Plus。 */
       elementPlus: any;
+      /** icons。 */
       icons: any;
+      /** stores。 */
       stores: any;
+      /** use Plugin Messages。 */
       usePluginMessages: any;
+      /** register Plugin。 */
       registerPlugin: (name: string, component: unknown) => void;
     };
+    /** Jarboot Plugin。 */
     JarbootPlugin?: { default: unknown } | unknown;
   }
 }

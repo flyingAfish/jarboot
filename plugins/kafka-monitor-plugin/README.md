@@ -1,205 +1,344 @@
 # Kafka 生产消费监控插件
 
-Jarboot server 类型插件，提供 Kafka 生产/消费监控、Topic 明细、只读集群管理与消费延迟趋势。当前版本已接入插件 MySQL 与 Kafka Admin API；Admin 页对 `LIVE` 集群读取真实集群、Topic、分区副本和消费者组元数据，监控页与列表只展示真实采集/集群数据。
+Jarboot Server 类型插件，提供 Kafka 集群管理、Topic / 消费者组查询、消费 Lag 采集与趋势、业务生产消费文件采集、分钟级监控统计和采集配置页面。
 
-> 文档示例中的 `192.0.2.x` 为测试地址，`test.topic.*` 为测试 Topic。
+插件使用独立 MySQL 保存集群配置、Kafka 快照、消费 Lag、文件游标和监控指标；默认不写入演示数据。文档中的 `192.0.2.10`、`kafka-test:9092`、`test-topic`、`test-group` 均为测试示例。
 
-## 目录
+- 适配 Jarboot：`3.5.x`
+- 后端：JDK 17、Spring Boot、Kafka Clients `3.6.1`、MySQL Connector/J `8.0.33`
+- 前端：Vue 3 + Element Plus，在插件自己的 `frontend/` 目录构建，构建目标兼容 Chrome/Edge 80、Firefox 72
+- API 前缀：`/api/jarboot/plugin-kafka`
 
-```
-plugins/kafka-monitor-plugin/
-├── pom.xml
-├── docs/
-│   ├── design.md                 # 设计文档（v0.4 口径）
-│   ├── prototype/                # 验收原型（index.html）
-│   └── shots/                    # 原型与实测截图统一目录（P0–P10）
-└── src/
-    ├── main/
-    │   ├── java/io/github/majianzheng/jarboot/plugin/kafka/
-    │   │   ├── KafkaMonitorPlugin.java
-    │   │   ├── admin/        # AdminClient 池、快照、Topic/Group 查询
-    │   │   ├── collect/      # 文件采集（SFTP/本机）、Lag 采集、目录管理与容量估算
-    │   │   ├── config/       # 插件配置与 MySQL 配置存储
-    │   │   ├── parse/        # 业务快照解析（AUTO/JSON/JSONL）
-    │   │   ├── query/        # 监控/Admin 查询服务、趋势查询护栏
-    │   │   ├── controller/   # HTTP 接口
-    │   │   └── store/        # MySQL 连接池、建表迁移、事务辅助
-    │   └── resources/
-    │       ├── META-INF/jarboot-plugin.properties
-    │       ├── db/schema.sql      # 建表 SQL
-    │       └── page/
-    │           ├── index.html         # 页面入口
-    │           ├── assets/app.css
-    │           ├── assets/app.js
-    │           ├── data/api-data.js   # 真实数据入口，请求 /bootstrap
-    │           └── data/mock-data.js  # 仅原型/种子使用，运行时页面不加载
-    └── test/java/            # 快照解析 / 容量估算 / 查询护栏 / 凭据单测
-```
+## 功能概览
 
-## 本地预览
+页面包含三个主页签：
 
-页面必须通过 Jarboot 插件入口访问，接口不可用时显示错误态和重试，不再回退演示数据：
+1. **监控概览**：生产/消费 KPI、速率曲线、Topic 明细、分钟数据、节点筛选和采集延迟提示。
+2. **Kafka Admin**：集群概览、Topics、Groups、Topic 消费情况。
+3. **采集配置**：MySQL 接入、文件采集目录、Lag 采集参数和运行状态。
 
-```
-http://127.0.0.1:9899/kafka-monitor-plugin/index.html
-```
+数据库不可用时，前端会进入首次接入向导，支持测试数据库表单、创建数据库、保存加密配置和幂等建表。
 
-支持通过 URL 参数直达页面状态：
+### Kafka Admin
 
-- `?tab=overview|config|admin`
-- `?tab=admin&admin=overview|topics|groups|consumption`
-- `?cluster=<集群 key>`
-- `?ctopic=<Topic 名称>`
+- 多集群新增、编辑、删除、连接测试。
+- `PLAINTEXT`、`SASL_PLAINTEXT`、`SASL_SSL`、`SSL` 等连接配置；Kafka 密码、Truststore 密码加密入库。
+- LIVE 集群实时读取 Broker、Topic、分区、副本、消费者组、成员和位点信息。
+- 历史快照集群读取 MySQL 中最近一次采集结果。
+- Topic / Group 列表筛选、分页、抽屉详情、分区明细、成员分配和消费 Lag。
+- Topic 消费情况支持按 Topic、Group 组合筛选，展示最新批次、分区明细、速率和趋势。
+- 单个消费者组或分区读取失败时按组/分区降级，并在采集结果中返回 warnings，不影响其他组落库。
 
-页面会优先读取父窗口通过 `postMessage` 传入的主题，也支持 URL 上的 `theme=dark|light`。
+### 消费 Lag 采集
 
-## 构建与部署
+- 仅采集 `source_type=LIVE` 的集群。
+- `ALL_ACTIVE`：采集所有可读取位点的消费者组，包括 Empty 组。
+- `PRIMARY_PER_TOPIC`：每个 Topic 只采集主消费组。
+- 默认每 60 秒采集一轮，可配置范围为 10～3600 秒。
+- Lag 明细默认保留 7 天，小时聚合默认保留 30 天。
+- 没有提交位点的 Topic/分区显示为空态，不写入 `0` 冒充真实 Lag。
+- 大容量模式有行数估算和二次确认：`ALL_ACTIVE` 预计 7 天写入达到 1 亿行时，需要前端显式确认。
+- 查询护栏：趋势时间跨度最多 7 天，曲线分区最多 128 条；最新明细默认上限 2000 行、硬上限 5000 行。
 
-```powershell
-mvn -pl plugins/kafka-monitor-plugin -am -DskipTests package
-```
+### 文件采集与监控统计
 
-产物为 `target/kafka-monitor-plugin.jar`，复制到 `{JARBOOT_HOME}\plugins\server\` 后重启 Jarboot Server。页面入口：
+业务程序按天输出 JSON / JSONL 快照后，插件可通过 SFTP、本机目录或挂载目录读取并解析为分钟指标。
 
-```
-http://localhost:9899/kafka-monitor-plugin/index.html
-```
-
-## 加固与运维
-
-**权限与审计**
-
-- 所有写操作（新增/编辑/删除集群、测试集群连接、修改 Lag 配置、手动采集、修改 MySQL 连接、重建表）都标注 `@PrivilegeCheck("KAFKA_MONITOR_ADMIN")`，并通过 `@EnableAuditLog` 落 Jarboot 审计表（含连接串/密码的两个接口不记录参数）。
-- `ROLE_SYS` 直接放行；其他角色需要在 Jarboot 里配置 `KAFKA_MONITOR_ADMIN` 权限码才能看到写操作。
-- 审计查询：`GET /api/jarboot/auditLog?page=0&limit=10&operation=Lag`。
-
-**容量保护**
-
-- `GET /status`、`GET /config/lag` 返回 `capacity`：最近一轮分区数、每秒/每天/保留窗口的预计行数、`OK|WARN|DANGER` 水位（1,000 万 / 5,000 万行）。
-- 切 `ALL_ACTIVE` 时若 7 天预计写入 ≥ 1 亿行，后端返回错误码 `4005`，前端弹窗确认后带 `confirm: true` 重发；不静默降级、不悄悄截断。
-
-**查询护栏**
-
-- 消费延迟趋势单次时间跨度上限 7 天，单次曲线分区上限 128 条，超限返回 `4002` / `4003`，页面会提示调整筛选。
-
-**降级自愈**
-
-- 插件 MySQL 连不上时 Jarboot 仍能启动，后台 `kafka-monitor-db-retry` 线程每 30 秒重连一次，连上后自动恢复采集；`PUT /config/database` 连不上会回滚旧配置并返回 `5108`。
-
-**单元测试**
-
-```powershell
-mvn -pl plugins/kafka-monitor-plugin -am test `
-  -Dtest=SnapshotParserTest,CapacityEstimatorTest,LagQueryGuardsTest `
-  -Dsurefire.failIfNoSpecifiedTests=false
-```
-
-覆盖快照解析（数组/追加行/坏行/内部 Topic/尾部半行/全角键）、容量估算口径与阈值边界、7 天/128 条护栏边界，共 15 个用例。
-
-## 文件采集（P5）
-
-业务程序按天把统计快照写到本机目录或另一台机器，插件按目录配置读取并转成分钟指标：
+示例：
 
 ```json
-{"date":"2026-12-08","updateTime":"2026-12-08 09:20:36","updateTs":1794964836688,
- "produceSuccess":{"yyy.user.active.summary":2039,"ff.user.active.summary":2039},
- "consumeSuccess":{"yyy.user.active.summary":2039,"ff.user.active.summary":2039},
- "produceFail":{}}
+{
+  "date": "2026-12-27",
+  "updateTime": "2026-12-27 09:20:36",
+  "updateTs": 1798305636688,
+  "produceSuccess": {
+    "test-topic-a": 2039,
+    "test-topic-b": 1820
+  },
+  "consumeSuccess": {
+    "test-topic-a": 2011,
+    "test-topic-b": 1798
+  },
+  "produceFail": {}
+}
 ```
 
-- **累计语义**：三张 map 都是当天累计，插件按 `(节点, Topic, 日期)` 记基线做差；首次见到只建基线，`updateTs` 不回退、不重复累加；跨天自动新基线。
-- **跨机器**：SFTP 是主方案（密码或私钥），也可填 `LOCAL/MOUNT` 读本机或挂载目录；两台 HA 机器分别建目录并绑定不同 `nodeId`，页面按节点筛选。
-- **游标**：按文件字节位置 + 前 4KB 指纹续读，文件被覆盖或截断会从头重读，靠 `updateTs` 去重，不会重复计数。
-- **接口**：`GET/POST /directories`、`PUT/DELETE /directories/{id}`、`POST /directories/{id}/test|sync|enable`、`GET /stats/sources`、`POST /stats/refresh`、`PUT /config`（全局扫描间隔 3/5/15/30/60 秒）。
-- **安全**：数据库密码、目录密码与私钥口令以 AES 密文保存在本机 `config.json`，接口只返回 `******`；AES 密钥首次启动生成到 `security.aesKey`，不依赖 Jarboot 的 `.cache/secretKey16`。Kafka 集群凭据同样以 AES 密文写入 `kafka_cluster` 表。写操作挂 `KAFKA_MONITOR_ADMIN` 并记审计（不记录参数）。配置文件需按最小权限保护。
+- `produceSuccess`、`consumeSuccess`、`produceFail` 默认按当天累计值处理，首次见到只建立基线，跨天自动切换基线。
+- SFTP 支持密码和私钥认证；LOCAL / MOUNT 按本机路径读取。
+- 文件游标由字节位置和文件指纹维护，文件被覆盖或截断时重新读取，并通过业务时间戳避免重复累计。
+- 多个采集节点应分别配置目录并绑定不同 `nodeId`。
+- 监控概览来自业务快照解析结果，不是 Kafka JMX 指标。
 
-## 采集配置页（P6）
+## 目录结构
 
-「采集配置」页已完全接后端接口，不再是原型静态数据：
+当前后端 `controller`、`server`、`dao` 三层均为扁平包，不再按领域建立子包。
 
-- 目录卡来自 `GET /stats/sources`，页面可见时每 15 秒刷新；卡片展示状态、节点、最近扫描、入库/文件/失败数；
-- 卡片操作：测试连接、立即同步、编辑、暂停/启用、删除（删除只删配置，历史数据与游标保留）；
-- 「添加监控目录」弹窗选 SFTP / 本地目录 / 共享挂载，按类型显示凭据字段，新增目录默认暂停；编辑时密码留空表示不修改；
-- 右侧「采集运行状态」卡可改全局扫描间隔（3/5/15/30/60 秒，`PUT /config`），「立即刷新」触发 `POST /stats/refresh`；
-- 概览页第 4 张 KPI 读同一份汇总：异常目录数、监听目录数、最近写入延迟，未配置时显示“未配置”。
+```text
+plugins/kafka-monitor-plugin/
+├── frontend/                             # 插件独立前端构建工程
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── vite.config.ts
+│   └── src/                              # Vue 3 插件源码
+│       ├── App.vue
+│       ├── index.ts
+│       ├── api/
+│       ├── components/
+│       └── views/
+├── src/main/java/io/github/majianzheng/jarboot/plugin/kafka/
+│   ├── KafkaMonitorPlugin.java
+│   ├── controller/                       # HTTP 接口、参数和响应组装
+│   ├── server/                           # 有状态业务服务、采集器和调度组件
+│   ├── dao/                              # JdbcTemplate 和 SQL 访问
+│   ├── utils/                            # 快照解析、容量估算、查询护栏等无状态工具
+│   ├── client/                           # Kafka Admin、SFTP、文件源等外部客户端
+│   ├── config/                           # 插件配置、数据源、加密、建表迁移
+│   ├── model/                            # source/config/lag/system/ingest 等响应与领域模型
+│   └── common/                           # 过滤器、事务等宿主通用组件
+├── src/main/resources/
+│   ├── META-INF/jarboot-plugin.properties
+│   ├── db/schema.sql                     # 22 张 kafka_* 表的幂等建表脚本
+│   └── page/                             # 构建后的插件页面资源
+└── src/test/java/                        # 解析、容量、护栏、配置和校验测试
+```
 
-## 真实业务目录接入（P7）
+## 环境要求
 
-用 test-node-02 / test-node-03 两台机器的 6 个业务目录（`/opt/jarboot/workspace/syncho_{test_a,test_b,test_c}_stat`）验证了完整链路：
+- Jarboot Server `3.5.x`。
+- JDK 17 及以上构建/运行。
+- MySQL 5.7 或 8.0；当前版本在 MySQL 5.7 上完成过实际验证。
+- 网络可达目标 Kafka Broker；如使用 SFTP 采集，还需可达对应文件服务器的 22 端口或自定义 SSH 端口。
+- 浏览器使用 Chrome/Edge 80+、Firefox 72+；旧内核由宿主和插件构建目标共同保证语法兼容。
 
-- 6 个 SFTP 目录、54 个 `YYYY-MM-DD.jsonl`、每行一个分钟快照，`date/updateTime/updateTs/consumeSuccess/produceSuccess/produceFail` 字段与业务上报一致；
-- 入库 15.2 万分钟行（每节点 6 Topic），两台机器数值不同，累计滞后稳定在约 10%；
-- 概览与 Topic 明细可按 `node-test-02` / `node-test-03` 切换节点（页面下拉由 `bootstrap` 动态生成），量级随机器不同；
-- 截图见 `docs/shots/p7-overview-node.png`、`p7-topic-node.png`、`p7-config.png`，细节与缺陷记录见 `docs/design.md` §17.9。
+## 构建
 
-## Admin 列表与抽屉（P7）
+在 Jarboot 仓库根目录执行后端构建：
 
-- 列表全量取数：后端单页上限 500，前端按 `total` 翻页累加，Topic / 消费者组都不再出现 “10 / 128” 这类截断；
-- 列表轻字段：Topic 表只留 Topic/分区/副本/保留/清理策略/状态（“大小”列因快照不取 LEO 恒为 “—” 已移除），重字段（配置全量、分区副本、成员分配、分区 Lag）只在抽屉；
-- 60 秒刷新不打扰：搜索词、仅看异常、滚动位置原样保留，周期刷新走 60 秒缓存，强制重建只在进入页面/切集群；
-- 抽屉懒加载 + 60 秒缓存，关闭与切行会丢弃过期响应；
-- 方案、成本模型与 P8 建议见 `docs/p7-admin-snapshot-and-list-performance.md`，落地记录见 `docs/design.md` §17.10。
+```powershell
+mvn -pl plugins/kafka-monitor-plugin -am test
+mvn -pl plugins/kafka-monitor-plugin -am package -DskipTests
+```
 
-## 监控明细与指标口径（P8）
+产物：
 
-- KPI 生产/消费为窗口累计；速率主值统一为“窗口均速”，副文案显示当前与峰值，避免同名不同口径；
-- 上一窗口环比由后端返回同长度前移窗口的真实汇总，无数据时明确显示“上一窗口无数据”；
-- 分钟表新增真实“失败”列，末列“消费延迟（分钟）”改为该分钟生产减消费；速率按 `interval_sec` 计算；
-- 时间轴按分钟铺满，缺数据点断开不直连；低流量 Topic 坐标轴自适应，0.0x 条/秒也能显示两位小数；
-- 概览“仅看失败”按 `data-fail` 过滤并保留开关状态；
-- 顶部延迟横幅：最新入库超过 3 分钟转黄、超过 15 分钟转红，概览与 Topic 明细共用；
-- 记录见 `docs/design.md` §17.11，截图 `docs/shots/p8-overview.png`、`p8-overview-fail.png`、`p8-topic.png`。
+```text
+plugins/kafka-monitor-plugin/target/kafka-monitor-plugin.jar
+```
 
-## 纯真实数据展示
+只有修改 `frontend/src` 后才需要重新构建前端。前端构建链位于插件自己的 `frontend/` 目录：
 
-- test-node-02/03 六目录各 9 个 `2026-12-01 ~ 2026-12-09.jsonl`，今日文件补到 20:57；两节点各 76,614 分钟行；
-- 已清理库内演示节点 `node-1/node-2`、6 个演示 Topic 与 3 个演示集群，只保留 `test-node-02` 真实集群；
-- 页面时间锚点改为 `MAX(stat_minute)`，顶部“最后更新”与合计行时间取真实 `lastIngestAt`，默认 Topic 取真实清单第一条；
-- 采集配置页显示 6 个真实目录、54 个文件；Admin 只展示 test-node-02 的 3 brokers / 15 topics / 111 partitions / 2 consumer groups；
-- 记录与边界见 `docs/design.md` §17.12，截图 `docs/shots/p9-real-*.png`。
+```powershell
+cd plugins/kafka-monitor-plugin/frontend
+npm install
+npm run build
+```
 
-## Topic 明细与曲线悬停
+构建结果直接写入：
 
-- 「每分钟明细」显示所选窗口内全部分钟（最新在前，最多 1,440 行），容器纵向滚动、表头与合计行吸顶；
-- 新增「累计生产条数」「累计消费条数」，按自然日 00:00 起累计，与所选窗口大小无关；
-- Topic 速率曲线改为鼠标悬停联动：移动到任意分钟显示虚线、圆点和该分钟速率，移出隐藏；不再固定标注峰值；
-- 资源增加版本参数 `v=20261209a`，避免浏览器命中旧 `app.js` 导致明细/文案与实际不符；
-- 实测 60 行（19:58–20:57），20:57 当日累计 67,463 / 60,998；悬停 `20:30 = 1.0 条/秒`；记录见 `docs/design.md` §17.13，截图 `docs/shots/p10-topic*.png`。
+```text
+plugins/kafka-monitor-plugin/src/main/resources/page/index.js
+plugins/kafka-monitor-plugin/src/main/resources/page/index.css
+```
 
-## 消费者组、Topic 偏移量与刷新（P11）
+## 部署与访问
 
-- 消费者组页恢复真实 `test_group`（对 `test.topic` 生产 5 条消息后消费创建，`Empty` / Lag 0）；若 Broker 上确实没有组，页面保持 0 并提示“当前集群没有消费者组”；
-- Topics 页新增「最早偏移量 / 最新偏移量」两列，按 Topic 可用分区求和；离线分区不参与读取，数值带 `*` 并注明“仅统计可用分区”；
-- 概览/Topic 增加 60 秒自动刷新和倒计时，`立即刷新` 强制重拉接口并重置倒计时；工具条新增“更新于 HH:MM:SS”；
-- 实测倒计时 59 → 56，点击后 59，更新时间由 `22:27:40` 变为 `22:27:51`；记录见 `docs/design.md` §17.14，截图 `docs/shots/p11-*.png`。
+1. 将 `kafka-monitor-plugin.jar` 复制到：
 
-## 安全与界面健壮性（P9）
+   ```text
+   {JARBOOT_HOME}/plugins/server/
+   ```
 
-- 所有动态字段统一 `esc()` 转义，新增 CSP meta 和外部 `theme-init.js`；CDP 注入恶意集群名/Broker host 后 0 个注入节点、0 次脚本执行；
-- 概览/Topic 接口失败显示错误占位与“重试”，不回退演示数据，也不递归请求；KPI、曲线、表格、合计全部清空，重试后恢复真实数据；
-- Topic/Group 抽屉详情失败显示“明细加载失败 + 重试”，不再合成假分区/假成员；
-- 表头 `scope`、图表 `role=img`、图标按钮 `aria-label`、抽屉 `dialog` 与焦点回归、Esc 关闭、toast 替代 `alert` 已补齐；
-- `bootstrap` 增加 host:port 校验与单测，拒绝空 host、非数字/越界端口和换行注入；
-- 19 个单测通过；实测见 `docs/design.md` §17.15，截图 `docs/shots/p9-sec-*.png`；页面/API 已下发 `X-Frame-Options` 等基础安全响应头，CSP 由页面 meta 下发。
-- 前端资源版本更新为 `v=20261209d`，避免浏览器继续命中 P11 的旧 `app.js`/`app.css`。
+2. 重启 Jarboot Server。
+3. 通过 Jarboot 控制台进入 **KAFKA 管理** 菜单，或直接访问：
 
-## 兼容与验收（P10）
+   ```text
+   http://127.0.0.1:9899/jarboot/index.html#/plugins/page/server/kafka-monitor-plugin
+   ```
 
-- 真实环境：Kafka `0.11.0.2` 三 Broker（test-node-02:9092）+ `kafka-clients 3.6.1`；JDK 17 与 JDK 21 均启动通过；MySQL `5.5.49`（需开启 `innodb_large_prefix`、`innodb_file_format=Barracuda`）；Windows 服务端 + test-node-02/03 Linux SFTP 采集端；Chrome/Edge 无头验收均无 JS 异常。
-- 功能链路：概览 KPI/曲线/6 Topic、节点联动、近 1 小时/6 小时、消费曲线、Topic 60 行明细与悬停、Admin 15 Topic/`test_group`、组抽屉 Topic 筛选、采集配置 6 目录、深浅主题全部通过。
-- 修复：组详情带 `topic` 过滤时 `subscriptions` 字符串列表被误当 Map 导致 500；概览/Topic 查询未执行 7 天跨度护栏。
-- 未实测：Kafka 2.8/3.4/3.6 Broker 无实例；MySQL 8.0；SASL_SSL/Kerberos；Firefox/Safari/移动端。报告中保留缺口，不用客户端协议兼容替代 Broker 全矩阵结论。
-- 记录见 `docs/design.md` §17.16，截图 `docs/shots/p10-compat-*.png`；完整验收报告见 `docs/p10-acceptance-report.md`。
-- P12 全量验收（2026-12-10）：45 项 API 检查、19 项单测、Chrome/Edge、JDK 17/21 全部通过；报告见 `docs/p12-acceptance-report.md`，截图 `docs/shots/p12-*.png`。
+4. 首次进入时按页面向导配置 MySQL：
+   - 填写 Host、Port、数据库名、用户名和密码。
+   - 可先执行表单连接测试；数据库不存在时可选择自动创建。
+   - 初始化只执行幂等建表和必要的旧库列迁移，不主动 DROP 业务表。
+5. 在 **Kafka Admin** 中新增 LIVE 集群，例如：
 
-## 当前边界
+   ```text
+   集群标识：test-kafka
+   Bootstrap：192.0.2.10:9092
+   安全协议：PLAINTEXT
+   ```
 
-- 监控页读取插件 MySQL 的分钟指标；当前数据全部来自 test-node-02/03 六目录的真实 SFTP 采集（演示节点与演示 Topic 已清理），窗口锚点为最新入库分钟；
-- Admin 只读：进入页面或切换集群拉一次全量快照，页面激活期间每 60 秒刷新；
-- Topic 列表与消费者组列表均全量展示（前端翻页兜底 500 上限），点击行按需加载单个 Topic / Group 详情，详情缓存 60 秒；
-- 分区消费进度与消费延迟趋势来自后台 Lag 采集：默认每 60 秒抓取 `LIVE` 集群的 committed offset / log end offset / lag 写入 `kafka_partition_lag`，频率、Lag 模式、保留天数可在「采集配置」页修改，保存立即生效；
-- Lag 采集只覆盖 `LIVE` 集群；集群没有消费者组、或组未提交位点时采集会跳过该 Topic，页面显示“无提交位点”空态，不会写入 0 冒充数据；
-- 若 Kafka Broker 的 `advertised.listeners` 指向 `localhost` 或不可达地址，Topic 元数据可读但消费者组接口会降级，页面会给出提示；
-- 插件数据库只支持 MySQL（当前在 5.5.49 上验证，SQL 按 8.0 兼容写法）。
+6. 如需消费 Lag 趋势，在 **采集配置** 中确认 Lag 采集已启用。
+7. 如需业务生产消费统计，再添加 SFTP / 本地采集目录。
 
-数据字段与替换方式见 `src/main/resources/page/data/README.md`；完整业务口径见 `docs/design.md`。
+如果部署环境使用 exploded 静态资源目录且页面未随 JAR 自动刷新，可将 `src/main/resources/page/` 同步到：
+
+```text
+{JARBOOT_HOME}/fe/kafka-monitor-plugin/
+```
+
+然后刷新浏览器缓存。
+
+## 配置文件
+
+插件本地配置文件位于：
+
+```text
+{JARBOOT_HOME}/conf/kafka-monitor/config.json
+```
+
+主要保存：
+
+- MySQL Host、Port、库名、用户名、连接参数和加密密码。
+- 文件扫描间隔与采集目录。
+- Lag 采集开关、周期、模式和保留天数。
+- 插件独立 AES 密钥 `security.aesKey`。
+
+Kafka 集群连接信息保存在 MySQL 的 `kafka_cluster` 表中，密码同样加密存储。
+
+支持以下非敏感环境变量覆盖：
+
+```text
+KAFKA_MONITOR_DB_HOST
+KAFKA_MONITOR_DB_PORT
+KAFKA_MONITOR_DB_NAME
+KAFKA_MONITOR_DB_USER
+KAFKA_MONITOR_DB_PARAMS
+KAFKA_MONITOR_SEED_MOCK
+```
+
+数据库密码不通过环境变量覆盖，只从 `config.json` 读取密文并在内存中解密。请按最小权限保护 `conf/kafka-monitor/config.json`。
+
+## 主要 HTTP 接口
+
+所有接口都需要 Jarboot 登录态；主要写操作要求 `KAFKA_MONITOR_ADMIN` 权限并记录审计日志。
+
+### 系统配置
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/status` | 插件、数据库和采集状态 |
+| GET | `/config` | 全局配置视图 |
+| PUT | `/config` | 修改全局扫描配置 |
+| GET | `/bootstrap` | 页面初始化选项和节点列表 |
+
+### MySQL 接入
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/config/database` | 获取数据库配置视图，密码掩码 |
+| PUT | `/config/database` | 保存并尝试连接数据库 |
+| POST | `/config/database/test` | 测试当前已保存连接 |
+| POST | `/config/database/test-form` | 测试表单中的连接信息 |
+| POST | `/config/database/initialize` | 创建数据库（可选）、保存配置并幂等建表 |
+| POST | `/config/database/rebuild` | 明确的维护操作：重建插件数据表 |
+
+### Lag 采集
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/config/lag` | Lag 配置、容量估算和保留策略 |
+| PUT | `/config/lag` | 修改采集开关、周期、模式和保留天数 |
+| GET | `/lag/status` | 调度状态、最近执行结果和错误信息 |
+| POST | `/lag/collect` | 立即执行一轮采集 |
+
+### Kafka 集群与 Admin
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/admin/clusters` | 集群列表 |
+| POST | `/admin/clusters` | 新增集群 |
+| PUT | `/admin/clusters/{clusterId}` | 编辑集群 |
+| DELETE | `/admin/clusters/{clusterId}` | 删除集群配置及关联快照数据 |
+| POST | `/admin/clusters/test` | 集群连接测试 |
+| GET | `/admin/clusters/{clusterId}/snapshot` | 集群概览快照 |
+| GET | `/admin/clusters/{clusterId}/topics` | Topic 分页列表 |
+| GET | `/admin/clusters/{clusterId}/topics/{topic}` | Topic 配置、分区和副本详情 |
+| GET | `/admin/clusters/{clusterId}/groups` | 消费者组分页列表 |
+| GET | `/admin/clusters/{clusterId}/groups/{group}` | 消费者组成员、位点和分配详情 |
+| GET | `/admin/clusters/{clusterId}/consumption/latest` | 最新消费批次、选项、汇总和分页明细 |
+| GET | `/admin/clusters/{clusterId}/consumption/{topic}/partitions` | 指定 Topic/Group 的分区 Lag |
+| GET | `/admin/clusters/{clusterId}/consumption/{topic}/trend` | 消费 Lag 趋势 |
+
+### 文件采集
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/directories` | 采集目录配置列表 |
+| POST | `/directories` | 新增采集目录 |
+| PUT | `/directories/{id}` | 编辑采集目录 |
+| DELETE | `/directories/{id}` | 删除目录配置，历史指标和游标按实现保留 |
+| POST | `/directories/{id}/enable` | 启用或暂停目录 |
+| POST | `/directories/{id}/test` | 测试连接、列目录和文件解析 |
+| POST | `/directories/{id}/sync` | 立即同步指定目录 |
+| GET | `/stats/sources` | 目录运行状态 |
+| POST | `/stats/refresh` | 立即触发扫描 |
+
+### 监控统计
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/stats/overview` | 概览 KPI、趋势和 Topic 汇总 |
+| GET | `/stats/topics/{topic}` | Topic 统计详情 |
+| GET | `/stats/topics/{topic}/minutes` | Topic 分钟明细 |
+
+## 数据与迁移
+
+- 建表脚本：`src/main/resources/db/schema.sql`。
+- 当前包含 22 张 `kafka_*` 表，覆盖集群、Broker、Topic、Group、分钟指标、文件游标、Lag 明细/小时聚合、采集运行记录和插件元数据。
+- 插件启动时会执行幂等 schema 检查和旧库列类型修正；例如 `kafka_plugin_meta.meta_value` 会从旧的短文本类型扩展为 `TEXT`。
+- Lag 运行结果等大 JSON 写入前会按长度收敛错误样例，避免超过字段长度。
+- `kafka_plugin_config` 保存插件运行配置，`kafka_plugin_meta` 保存 schema 版本和采集元信息。
+
+## 测试
+
+执行插件及依赖模块测试：
+
+```powershell
+mvn -pl plugins/kafka-monitor-plugin -am test
+```
+
+测试覆盖：
+
+- 业务快照解析和坏行处理。
+- Lag 容量估算与阈值边界。
+- 趋势查询时间跨度、曲线数量和分页限制。
+- 数据库/采集配置相关组件。
+- Bootstrap 主机端口校验。
+
+前端修改后建议在插件前端目录执行：
+
+```powershell
+cd plugins/kafka-monitor-plugin/frontend
+npm run build
+```
+
+并在浏览器中验证监控概览、Topics/Groups 筛选、Topic 消费情况、采集配置和数据库向导。
+
+## 常见问题
+
+### 数据库连接失败
+
+- 在接入向导中先使用“测试表单连接”确认 Host、端口、账号密码和库名。
+- MySQL 5.7 需保证账号允许从 Jarboot 所在主机连接。
+- 保存失败时后端会恢复旧数据库配置，不会用不可用配置覆盖原连接。
+
+### LIVE 集群部分 Group 超时
+
+Kafka Broker 的 `advertised.listeners` 配置为不可达地址、Controller 或 Group Coordinator 响应慢时，可能出现部分组描述超时。插件会隔离该组错误并继续采集其他组，可在采集结果 warnings 或服务日志中查看具体集群和组。
+
+### 页面筛选后没有立即刷新
+
+Admin 列表的搜索框使用防抖自动查询，下拉框、复选框和数字框变更后立即刷新，同时保留“查询”按钮；集群新增/编辑表单属于录入场景，不会边输入边请求列表。
+
+### 旧浏览器页面空白
+
+确认使用的是当前构建产物，且宿主 `jarboot-ui2` 已包含 `Object.hasOwn` 等必要 polyfill。插件构建目标为 ES2019 和 `chrome80/edge80/firefox72` CSS 目标。
+
+## 历史设计与验收材料
+
+- [Admin 快照与列表性能](docs/p7-admin-snapshot-and-list-performance.md)
+- [P10 兼容性验收报告](docs/p10-acceptance-report.md)
+- [P12 全量验收报告](docs/p12-acceptance-report.md)
+- [真实 Lag 一致性修复](docs/p13-real-lag-consistency.md)
+- [即时筛选与旧内核兼容](docs/p14-instant-filter-compat.md)
+- [MySQL 首次接入向导](docs/p15-database-setup-wizard.md)

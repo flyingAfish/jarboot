@@ -11,19 +11,29 @@ const BASE = '/api/jarboot/plugin-kafka';
 
 /** 时间范围/节点查询参数；from=to=0 时后端以最新入库分钟为锚点回退 1 小时 */
 export interface MonitorRangeQuery {
+  /** 开始时间。 */
   from?: number;
+  /** 结束时间。 */
   to?: number;
+  /** node。 */
   node?: string;
 }
 
 /** 分钟级曲线点（/stats/overview、/stats/topics/{topic}） */
 export interface MinutePoint {
+  /** time。 */
   time: number;
+  /** produced。 */
   produced: number;
+  /** consumed。 */
   consumed: number;
+  /** 失败数。 */
   failed: number;
+  /** interval Sec。 */
   intervalSec: number;
+  /** produce Rate。 */
   produceRate: number;
+  /** consume Rate。 */
   consumeRate: number;
   /** 仅单 Topic 接口返回：当日 00:00 起累计生产 */
   producedTotal?: number;
@@ -32,82 +42,133 @@ export interface MinutePoint {
 }
 
 export interface OverviewTopicRow {
+  /** Topic 名称。 */
   topic: string;
+  /** produced。 */
   produced: number;
+  /** consumed。 */
   consumed: number;
+  /** 失败数。 */
   failed: number;
+  /** produce Rate。 */
   produceRate: number;
+  /** consume Rate。 */
   consumeRate: number;
 }
 
 export interface OverviewKpis {
+  /** produced。 */
   produced: number;
+  /** consumed。 */
   consumed: number;
+  /** 失败数。 */
   failed: number;
+  /** produce Rate Avg。 */
   produceRateAvg: number;
+  /** consume Rate Avg。 */
   consumeRateAvg: number;
+  /** produce Rate Now。 */
   produceRateNow: number;
+  /** consume Rate Now。 */
   consumeRateNow: number;
+  /** topic Count。 */
   topicCount: number;
+  /** last Ingest At。 */
   lastIngestAt: number;
+  /** prev Produced。 */
   prevProduced: number;
+  /** prev Consumed。 */
   prevConsumed: number;
+  /** prev Failed。 */
   prevFailed: number;
+  /** prev Has Data。 */
   prevHasData: boolean;
 }
 
 export interface OverviewData {
+  /** 开始时间。 */
   from: number;
+  /** 结束时间。 */
   to: number;
+  /** node。 */
   node: string;
+  /** window Seconds。 */
   windowSeconds: number;
+  /** kpis。 */
   kpis: OverviewKpis;
+  /** series。 */
   series: MinutePoint[];
+  /** topics。 */
   topics: OverviewTopicRow[];
 }
 
 export interface TopicNodeShare {
+  /** produced。 */
   produced: number;
+  /** consumed。 */
   consumed: number;
 }
 
 export interface TopicDetailData {
+  /** Topic 名称。 */
   topic: string;
+  /** 开始时间。 */
   from: number;
+  /** 结束时间。 */
   to: number;
+  /** node。 */
   node: string;
+  /** kpis。 */
   kpis: OverviewKpis;
+  /** series。 */
   series: MinutePoint[];
   /** key 为 node_id */
   nodes: Record<string, TopicNodeShare>;
 }
 
 export interface MinuteRow {
+  /** stat_minute。 */
   stat_minute: number;
+  /** node_id。 */
   node_id: string;
+  /** produced。 */
   produced: number;
+  /** consumed。 */
   consumed: number;
+  /** 失败数。 */
   failed: number;
+  /** interval_sec。 */
   interval_sec: number;
 }
 
 export interface MinutePage {
+  /** 总记录数。 */
   total: number;
+  /** 页码。 */
   page: number;
+  /** 每页条数。 */
   pageSize: number;
+  /** 列表数据。 */
   items: MinuteRow[];
 }
 
 export interface NodeMeta {
+  /** label。 */
   label?: string;
+  /** long。 */
   long?: string;
+  /** 主机地址。 */
   host?: string;
+  /** produce。 */
   produce?: number;
 }
 
 export interface BootstrapData {
+  /** source。 */
   source?: string;
+  /** seed Date。 */
   seedDate?: string;
+  /** day End。 */
   dayEnd?: number;
   /** key 为 node_id */
   nodes?: Record<string, NodeMeta>;

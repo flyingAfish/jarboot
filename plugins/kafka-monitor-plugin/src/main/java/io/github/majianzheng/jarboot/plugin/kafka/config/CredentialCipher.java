@@ -13,15 +13,20 @@ import java.util.Base64;
  * <p>密码字段统一以 {@code AES:} 前缀保存；接口只返回 {@code ******}。</p>
  */
 public final class CredentialCipher {
+    /** PREFIX。 */
     private static final String PREFIX = "AES:";
+    /** ALGORITHM。 */
     private static final String ALGORITHM = "AES/ECB/PKCS5Padding";
+    /** KEY ALPHABET。 */
     private static final char[] KEY_ALPHABET =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".toCharArray();
 
+    /** isEncrypted。 */
     public static boolean isEncrypted(String value) {
         return value != null && value.startsWith(PREFIX);
     }
 
+    /** 加密。 */
     public static String encrypt(String value, String key) {
         if (value == null || value.isEmpty() || isEncrypted(value)) {
             return value;
@@ -36,6 +41,7 @@ public final class CredentialCipher {
         }
     }
 
+    /** 解密。 */
     public static String decrypt(String value, String key) {
         if (value == null || value.isEmpty()) {
             return "";
@@ -53,6 +59,7 @@ public final class CredentialCipher {
         }
     }
 
+    /** random密钥。 */
     public static String randomKey() {
         SecureRandom random = new SecureRandom();
         StringBuilder builder = new StringBuilder(16);

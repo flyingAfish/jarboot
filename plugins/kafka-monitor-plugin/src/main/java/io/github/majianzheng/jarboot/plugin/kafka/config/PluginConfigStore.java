@@ -21,31 +21,41 @@ import java.nio.file.StandardCopyOption;
  */
 @Component
 public class PluginConfigStore {
+    /** log。 */
     private static final Logger log = LoggerFactory.getLogger(PluginConfigStore.class);
+    /** CONFIG DIR。 */
     private static final String CONFIG_DIR = "conf/kafka-monitor";
+    /** CONFIG FILE。 */
     private static final String CONFIG_FILE = "config.json";
 
+    /** mapper。 */
     private final ObjectMapper mapper = new ObjectMapper()
         // 旧版本写入过派生字段（如 local），反序列化时忽略未知字段，避免整份配置读失败退回默认值
         .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
         .enable(SerializationFeature.INDENT_OUTPUT);
+    /** config Path。 */
     private final Path configPath;
+    /** config。 */
     private volatile PluginConfig config;
 
+   /** 创建 {@link PluginConfigStore} 实例。 */
     public PluginConfigStore() {
         this.configPath = resolveConfigPath();
         this.config = load();
     }
 
+    /** 获取。 */
     public PluginConfig get() {
         return config;
     }
 
+    /** reload。 */
     public synchronized PluginConfig reload() {
         this.config = load();
         return config;
     }
 
+    /** 保存。 */
     public synchronized void save(PluginConfig next) {
         try {
             Files.createDirectories(configPath.getParent());
@@ -75,10 +85,12 @@ public class PluginConfigStore {
         return CredentialCipher.decrypt(config.database.password, keyOf(config));
     }
 
+    /** 路径。 */
     public Path path() {
         return configPath;
     }
 
+    /** 密钥Of。 */
     private String keyOf(PluginConfig target) {
         if (target == null || target.security == null || target.security.aesKey == null
             || target.security.aesKey.isEmpty()) {
@@ -87,6 +99,7 @@ public class PluginConfigStore {
         return target.security.aesKey;
     }
 
+    /** ensure密钥。 */
     private void ensureKey(PluginConfig target) {
         if (null == target.security) {
             target.security = new PluginConfig.Security();
@@ -97,6 +110,7 @@ public class PluginConfigStore {
         }
     }
 
+    /** 加密Credentials。 */
     private void encryptCredentials(PluginConfig target) {
         String key = keyOf(target);
         if (null != target.database) {
@@ -110,6 +124,7 @@ public class PluginConfigStore {
         }
     }
 
+    /** 加载。 */
     private PluginConfig load() {
         PluginConfig result = new PluginConfig();
         boolean keyGenerated = false;
@@ -145,6 +160,7 @@ public class PluginConfigStore {
         return result;
     }
 
+    /** 应用参数Environment。 */
     private void applyEnvironment(PluginConfig target) {
         PluginConfig.Database db = target.database;
         db.host = env("KAFKA_MONITOR_DB_HOST", db.host);
@@ -156,6 +172,7 @@ public class PluginConfigStore {
         target.seedMockOnEmpty = booleanEnv("KAFKA_MONITOR_SEED_MOCK", target.seedMockOnEmpty);
     }
 
+    /** resolve配置路径。 */
     private Path resolveConfigPath() {
         String home = System.getProperty(CommonConst.JARBOOT_HOME);
         if (home == null || home.isBlank()) {
@@ -167,11 +184,13 @@ public class PluginConfigStore {
         return new File(home, CONFIG_DIR).toPath().resolve(CONFIG_FILE);
     }
 
+    /** env。 */
     private String env(String name, String fallback) {
         String value = System.getenv(name);
         return value == null || value.isEmpty() ? fallback : value;
     }
 
+    /** 整数Env。 */
     private int intEnv(String name, int fallback) {
         try {
             String value = System.getenv(name);
@@ -181,6 +200,7 @@ public class PluginConfigStore {
         }
     }
 
+    /** booleanEnv。 */
     private boolean booleanEnv(String name, boolean fallback) {
         String value = System.getenv(name);
         return value == null || value.isEmpty() ? fallback : Boolean.parseBoolean(value);

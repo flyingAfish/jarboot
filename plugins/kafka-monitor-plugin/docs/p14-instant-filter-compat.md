@@ -258,6 +258,125 @@ Kafka 插件自身已经设置 `chrome80/edge80/firefox72` 构建目标，但页
 
 该补丁不能解决 Chrome 80、Edge 80、Firefox 72 无法解析 `||=` 等 ES2021 语法的问题。严格支持 2020 年初版本还需要评估宿主构建降级、依赖转译、core-js 与 `@vitejs/plugin-legacy`，属于全局宿主构建改造。Edge 80/85 未单独安装实测，其中 Edge 85 与 Chromium 85 同内核，Edge 80 与 Chromium 80 同内核。
 
+### 4.4 最小补丁后的 Chrome 80 / Firefox 72 复测
+
+部署 `Object.hasOwn` 补丁后的宿主入口为 `assets/index-BwtRffHG.js`。使用无额外测试 polyfill 的自动化脚本重新复测：
+
+| 浏览器 | 页面结果 | 首个阻断错误 |
+| --- | --- | --- |
+| Chromium `80.0.3987.0` | `#app` 内容长度 0，无登录框、无 Kafka 页面、无表格 | `SyntaxError: Unexpected token '='`，`index-BwtRffHG.js:1:16499` |
+| Firefox `72.0` | `#app` 内容长度 0，无登录框、无 Kafka 页面、无表格 | `SyntaxError: expected expression, got '='`，`index-BwtRffHG.js` 第 2 行 |
+
+Chromium 80 压缩代码对应位置仍包含逻辑赋值语句：
+
+```js
+o ||= new ar;
+```
+
+这是语法解析阶段错误，发生在任何运行时 polyfill、登录请求或 Kafka 插件加载之前。因此当前无法在 Chrome/Edge 80、Firefox 72 上执行 Kafka Admin 控件、消费筛选、SFTP 或 MySQL 页面级功能验收；这些功能在现代 Chromium 和 Chromium 85 上的结果不能外推为 Chrome 80/Firefox 72 已通过。
+
+复测截图：
+
+- `docs/p14-screenshots/chromium80-retest-blank.png`
+- `docs/p14-screenshots/firefox72-retest-blank.png`
+
+本机当前 Edge 版本为 `146.0.3856.109`，未安装 Edge 80。Microsoft 官方企业下载页的公开旧版本列表未提供可直接下载的 Edge 80 离线包；Edge 80 与 Chromium 80 同属 Chromium 80 内核，语法支持边界一致，但本轮不把 Chromium 80 结果表述为真实 Edge 80 安装实测。
+
+### 4.5 最小构建降级实验
+
+为验证是否可以不引入完整 `@vitejs/plugin-legacy`，使用临时输出目录执行：
+
+```bash
+npm --prefix jarboot-ui2 run build-only -- \
+  --target es2019 \
+  --outDir dist-es2019-test \
+  --emptyOutDir
+```
+
+实验包主入口为 `assets/index-C2mI3PSj.js`。静态扫描确认：
+
+- `||=`、`&&=`、`??=` 等 ES2021 语法已降级，主包未再发现逻辑赋值运算符。
+- 命名捕获组等正则特性未发现。
+- Element Plus 按钮组件中仍有一个 Firefox 72 不支持的 Unicode 属性正则：
+
+```js
+/^\p{Unified_Ideograph}{2}$/u
+```
+
+该正则只用于判断两个中文字符之间是否自动插入空格。实验部署时将其定点替换为常用 CJK 区间：
+
+```js
+/^[一-鿿]{2}$/u
+```
+
+- 懒加载的 `addon-search-*.js` 中还存在 `/\p{Control}/u`，属于终端搜索插件；Kafka 监控页面不会加载该 chunk。若要求整个宿主所有懒加载页面都兼容 Firefox 72，需要在正式构建转换中一并处理。
+
+运行时仍需 `Object.hasOwn` 补丁。实验中未修改正式源码入口，而是通过部署目录中的临时 `polyfill-old-browser.js` 或自动化初始化注入验证。
+
+实测结果：
+
+| 浏览器 | 结果 |
+| --- | --- |
+| Chromium 80 | 登录、Kafka 监控页、Kafka Admin、Topics 自动筛选均通过；默认监控表 7 行，Topics 角标 14，输入 `test` 后请求 200 且结果 1 行，无页面异常。 |
+| Firefox 72 | 替换上述正则并加载 `Object.hasOwn` 补丁后，登录、Kafka 监控页、Kafka Admin、Topics 自动筛选均通过；默认监控表 7 行，Topics 角标 14，输入 `test` 后请求 URL 包含 `keyword=test`，结果 1 行，无应用 JS 错误。 |
+
+截图：
+
+- `docs/p14-screenshots/chromium80-es2019-topic-search.png`
+- `docs/p14-screenshots/firefox72-es2019-kafka.png`
+- `docs/p14-screenshots/firefox72-es2019-topic-search.png`
+
+由此确认最小正式改造范围为：
+
+1. 在 `jarboot-ui2/vite.config.ts` 显式设置保守构建目标（实验使用 `es2019`，正式可改为 `chrome80`、`edge80`、`firefox72` 目标集合）和 CSS 目标。
+2. 恢复 `src/polyfills.ts`，并在 `src/main.ts` 第一条业务 import 前引入。
+3. 增加一个很小的构建期字符串转换，处理 Element Plus 的 `\p{Unified_Ideograph}` 正则；若覆盖终端搜索懒加载 chunk，再处理 `\p{Control}`。
+4. 重新构建部署，并对 Kafka Admin 的 Groups、消费情况、采集配置等剩余页签做旧内核回归。
+
+该方案不生成 SystemJS legacy 双包，也不引入完整 core-js；优点是改动小、产物增量低，边界是只覆盖当前实际扫描到的语法/API，后续升级依赖可能引入新的旧内核不支持特性。
+
+### 4.6 正式落地与无注入回归
+
+已按确认方案修改正式源码：
+
+- `jarboot-ui2/vite.config.ts`
+  - 增加 `build.target = 'es2019'`。
+  - 增加 `build.cssTarget = ['chrome80', 'edge80', 'firefox72']`。
+  - 增加构建期正则兼容转换，处理 `\p{Unified_Ideograph}` 与懒加载终端搜索 chunk 中的 `\p{Control}`。
+- `jarboot-ui2/src/polyfills.ts`：提供 `Object.hasOwn` 兜底。
+- `jarboot-ui2/src/main.ts`：第一条业务 import 前引入 `./polyfills`。
+- `CHANGELOG.md`：记录本次旧内核兼容优化。
+
+正式构建入口：
+
+```text
+assets/index-DL-Lw3g3.js
+assets/index-DrhrjNub.css
+```
+
+构建后静态校验：
+
+- 主包逻辑赋值运算符数量为 0。
+- 全量 JS chunk 未再扫描到本次识别的 Unicode 属性正则、命名组等新正则特性。
+- `Object.hasOwn` polyfill 已内联到主包。
+- 已复制到 `packaging/target/jarboot-bin/jarboot/fe/jarboot/`，临时 `polyfill-old-browser.js` 引用和文件已移除。
+
+自动化测试均关闭测试脚本注入：
+
+| 浏览器 | 结果 |
+| --- | --- |
+| Chromium `80.0.3987.0` | Kafka 监控页 7 行；Kafka Admin/Topics 角标 14；输入 `test` 后请求 200，筛选 1 行；异常 0、失败请求 0。 |
+| Firefox `72.0` | 登录 200；Kafka 监控页 7 行；Kafka Admin/Topics 角标 14；输入 `test` 后请求包含 `keyword=test`，筛选 1 行；无应用 JS 错误。 |
+| Chromium `85.0.4182.0` | 同样通过，异常 0、失败请求 0、筛选 1 行。 |
+
+截图：
+
+- `docs/p14-screenshots/chromium80-final-topic-search.png`
+- `docs/p14-screenshots/firefox72-final-kafka.png`
+- `docs/p14-screenshots/firefox72-final-topic-search.png`
+
+Edge 80 未单独安装实测；它与 Chromium 80 同内核，语法和上述 Chromium 回归结论适用，但不等同于真实 Edge 安装包验收。本轮旧内核交互覆盖监控首页与 Kafka Admin Topics 即时筛选；Groups、消费情况和采集配置的业务逻辑已在现代 Chromium 中完成回归，未在旧内核逐项点击。
+
 ## 5. 关键问题记录
 
 Element Plus 单选下拉清除时的实际值不是空字符串，而是 `undefined`。原逻辑直接执行：
@@ -287,5 +406,5 @@ TypeError: Cannot read properties of undefined (reading 'trim')
 - 部署 JAR：`packaging/target/jarboot-bin/jarboot/plugins/server/kafka-monitor-plugin.jar`
 - 插件外部静态资源：`packaging/target/jarboot-bin/jarboot/fe/kafka-monitor-plugin/`
 - 宿主外部静态资源：`packaging/target/jarboot-bin/jarboot/fe/jarboot/`
-- 宿主入口产物：`assets/index-BwtRffHG.js`
-- Chromium 85 原生复测结果：通过，无页面异常和失败请求。
+- 宿主入口产物：`assets/index-DL-Lw3g3.js`
+- Chromium 80、Firefox 72、Chromium 85 正式包复测结果：Kafka 首页与 Topics 即时筛选均通过。

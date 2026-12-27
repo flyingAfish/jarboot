@@ -1,3 +1,6 @@
+<!--
+  Kafka Admin 页面：集群概览、Topics、Groups 与 Topic 消费情况。
+-->
 <template>
   <div class="km-admin">
     <!-- 集群选择与全局操作 -->
@@ -583,6 +586,9 @@ const showAll = ref(true);
 const lagLoading = ref(false);
 const lagLoaded = ref(false);
 let lagRequestSeq = 0;
+let trendRequestSeq = 0;
+let trendInFlightKey = '';
+let trendInFlight: Promise<void> | null = null;
 let lagReloadQueued = false;
 let topNSearchTimer: number | undefined;
 let topNReloadQueued = false;
@@ -768,6 +774,9 @@ function clearFilterTimers(): void {
   suppressTopNInput = false;
   topicRequestSeq++;
   groupRequestSeq++;
+  trendRequestSeq++;
+  trendInFlight = null;
+  trendInFlightKey = '';
 }
 
 async function onClusterChange(): Promise<void> {
@@ -920,14 +929,40 @@ async function loadLag(): Promise<void> {
 
 async function loadTrend(): Promise<void> {
   if (!selectedKey.value || !canShowTrend.value) {
+    trendRequestSeq++;
+    trendInFlight = null;
+    trendInFlightKey = '';
     trend.value = null;
     return;
   }
-  trend.value = await adminApi.trend(selectedKey.value, String(lagTopic.value ?? '').trim(), {
+  const topic = String(lagTopic.value ?? '').trim();
+  const params = {
     group: String(lagGroup.value ?? '').trim(),
     topN: topN.value,
     showAll: showAll.value,
-  });
+  };
+  const requestKey = JSON.stringify([selectedKey.value, topic, params]);
+  // 查询按钮和 TopN change 可能在同一次回车中触发相同请求；复用进行中的 Promise，避免重复打接口。
+  if (trendInFlight && trendInFlightKey === requestKey) {
+    return trendInFlight;
+  }
+  const requestSeq = ++trendRequestSeq;
+  const task = (async (): Promise<void> => {
+    const data = await adminApi.trend(selectedKey.value as string, topic, params);
+    if (requestSeq === trendRequestSeq) {
+      trend.value = data;
+    }
+  })();
+  trendInFlightKey = requestKey;
+  trendInFlight = task;
+  try {
+    await task;
+  } finally {
+    if (trendInFlight === task) {
+      trendInFlight = null;
+      trendInFlightKey = '';
+    }
+  }
 }
 
 function scheduleLagReload(): void {

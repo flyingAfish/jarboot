@@ -1,3 +1,6 @@
+<!--
+  采集目录、Lag 调度、数据库连接与初始化配置页面。
+-->
 <template>
   <div class="km-config">
     <!-- 采集目录 -->
@@ -139,11 +142,19 @@
         <div class="km-head">
           <div>
             <h3>插件 MySQL</h3>
-            <p>连接失败时后端会恢复本次修改前的可用配置；重建表属于高风险操作。</p>
+            <p>库不存在时可先测试表单，再创建数据库并初始化表；普通保存失败会恢复原配置，重建表属于高风险操作。</p>
           </div>
           <el-tag :type="dbConnected ? 'success' : 'danger'" effect="plain">{{ db?.status || '未知' }}</el-tag>
         </div>
       </template>
+      <el-alert
+        v-if="db?.lastError"
+        :title="db.lastError"
+        type="error"
+        show-icon
+        :closable="false"
+        class="km-db-error"
+      />
       <el-form :model="dbForm" label-width="150px" size="small" class="km-db-form" v-loading="dbLoading">
         <el-form-item label="主机"><el-input v-model="dbForm.host" /></el-form-item>
         <el-form-item label="端口"><el-input-number v-model="dbForm.port" :min="1" :max="65535" /></el-form-item>
@@ -158,6 +169,11 @@
         </el-form-item>
         <el-form-item>
           <el-button :loading="dbTesting" @click="testDb">测试当前连接</el-button>
+          <el-button :loading="dbFormTesting" @click="testDbForm">测试表单</el-button>
+          <el-button type="success" plain :loading="dbInitializing" @click="initializeDb(true)">
+            创建库并初始化
+          </el-button>
+          <el-button :loading="dbInitializingTables" @click="initializeDb(false)">仅初始化表</el-button>
           <el-button type="primary" :loading="dbSaving" @click="saveDb">保存并重连</el-button>
           <el-popconfirm
             title="将重建插件数据表，可能清空监控数据，确认继续？"
@@ -285,7 +301,14 @@
  */
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from '../sdk';
-import { configApi, type DatabaseConfig, type LagStatus, type SourceConfig, type SourceTestResult } from '../api/config';
+import {
+  configApi,
+  type DatabaseConfig,
+  type DatabaseInitializeResult,
+  type LagStatus,
+  type SourceConfig,
+  type SourceTestResult,
+} from '../api/config';
 import { loadNodes, nodeLabel, nodeOptions } from '../store';
 import { fmtDateTime, fmtInt } from '../utils/format';
 
@@ -314,6 +337,9 @@ const db = ref<DatabaseConfig | null>(null);
 const dbLoading = ref(false);
 const dbSaving = ref(false);
 const dbTesting = ref(false);
+const dbFormTesting = ref(false);
+const dbInitializing = ref(false);
+const dbInitializingTables = ref(false);
 const rebuilding = ref(false);
 const dbForm = reactive({ host: '', port: 3306, name: '', username: '', password: '******' });
 
@@ -564,6 +590,46 @@ async function testDb(): Promise<void> {
   }
 }
 
+async function testDbForm(): Promise<void> {
+  dbFormTesting.value = true;
+  try {
+    const result = await configApi.testDatabaseForm({ ...dbForm });
+    if (result.connected) {
+      ElMessage.success(result.message || '连接成功');
+    } else {
+      ElMessage.error(result.message || '连接失败');
+    }
+  } finally {
+    dbFormTesting.value = false;
+  }
+}
+
+async function initializeDb(createDatabase: boolean): Promise<void> {
+  if (createDatabase) {
+    dbInitializing.value = true;
+  } else {
+    dbInitializingTables.value = true;
+  }
+  try {
+    const result: DatabaseInitializeResult = await configApi.initializeDatabase({
+      ...dbForm,
+      createDatabase,
+    });
+    db.value = result;
+    Object.assign(dbForm, {
+      host: result.host,
+      port: result.port,
+      name: result.name,
+      username: result.username,
+      password: '******',
+    });
+    ElMessage.success(result.message || (createDatabase ? '数据库初始化完成' : '数据表初始化完成'));
+  } finally {
+    dbInitializing.value = false;
+    dbInitializingTables.value = false;
+  }
+}
+
 async function saveDb(): Promise<void> {
   dbSaving.value = true;
   try {
@@ -610,6 +676,7 @@ onMounted(async () => {
 .km-full { width: 100%; }
 .km-capacity { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: var(--jb-fill, rgba(128,140,160,.08)); color: var(--jb-text-2, #c2c9d6); font-size: 11.5px; }
 .km-db-form { max-width: 720px; }
+.km-db-error { margin: 0 0 14px; }
 .km-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 .km-test-steps { margin: 0; padding-left: 20px; color: var(--jb-text-2, #c2c9d6); font-size: 12.5px; line-height: 1.9; }
 @media (max-width: 1100px) { .km-two-col, .km-form-grid { grid-template-columns: 1fr; } }

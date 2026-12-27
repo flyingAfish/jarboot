@@ -23,10 +23,12 @@ public class KafkaMonitorPlugin {
 
     public static final String PLUGIN_ID = "kafka-monitor-plugin";
 
+   /** 创建 {@link KafkaMonitorPlugin} 实例。 */
     public KafkaMonitorPlugin() {
         log.info("[{}] 插件 Bean 已创建", PLUGIN_ID);
     }
 
+    /** 响应事件：：onApplication是否就绪。 */
     @EventListener(ApplicationReadyEvent.class)
     public void onApplicationReady() {
         log.info("[{}] 插件加载完成，页面入口：/{}/index.html", PLUGIN_ID, PLUGIN_ID);

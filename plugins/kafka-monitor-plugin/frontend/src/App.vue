@@ -1,11 +1,24 @@
+<!--
+  Kafka 监控插件根组件，负责数据库初始化向导与主页面布局切换。
+-->
+
 <template>
   <div class="km-root">
+    <div v-if="dbChecking" v-loading="true" class="km-boot-loading" />
+
+    <DatabaseSetupView
+      v-else-if="!dbReady"
+      :initial="dbConfig"
+      @initialized="onDatabaseInitialized"
+    />
+
+    <template v-else>
     <header class="km-hero">
       <div>
         <h1>Kafka 监控与集群管理</h1>
         <p>按分钟汇总 Topic 生产 / 消费速率与失败数，支持按节点切换视角；Kafka Admin 提供多集群只读元数据。</p>
       </div>
-      <el-tag size="small" type="success" effect="dark" class="km-hero-tag">server plugin · 3.5.3</el-tag>
+      <el-tag size="small" type="success" effect="dark" class="km-hero-tag">server plugin · 3.5.4</el-tag>
     </header>
 
     <el-tabs v-model="tab" class="km-tabs">
@@ -30,6 +43,7 @@
       <span>监控数据来自插件 MySQL 分钟表；Admin 元数据通过 Kafka Admin API 只读获取。</span>
       <span>接口前缀 <code>/api/jarboot/plugin-kafka</code></span>
     </footer>
+    </template>
   </div>
 </template>
 
@@ -38,20 +52,45 @@
  * Kafka 监控插件根组件：顶部 Tab + 视图切换。
  * 第一阶段交付「监控概览 / Topic 详情」；Admin 与采集配置在后续阶段补齐。
  */
-import { ref } from 'vue';
+import { onMounted, ref } from 'vue';
 import OverviewView from './views/OverviewView.vue';
 import TopicDetailView from './views/TopicDetailView.vue';
 import AdminView from './views/AdminView.vue';
 import ConfigView from './views/ConfigView.vue';
+import DatabaseSetupView from './views/DatabaseSetupView.vue';
+import { configApi, type DatabaseConfig } from './api/config';
 
 const tab = ref<'overview' | 'admin' | 'config'>('overview');
 const selectedTopic = ref('');
+const dbChecking = ref(true);
+const dbReady = ref(false);
+const dbConfig = ref<DatabaseConfig | null>(null);
+
+onMounted(async () => {
+  try {
+    const data = await configApi.database();
+    dbConfig.value = data;
+    dbReady.value = !!data.connected || data.status === '已连接';
+  } catch {
+    dbReady.value = false;
+  } finally {
+    dbChecking.value = false;
+  }
+});
+
+function onDatabaseInitialized(data: DatabaseConfig): void {
+  dbConfig.value = data;
+  dbReady.value = true;
+}
 </script>
 
 <style scoped>
 .km-root {
   padding: 18px 20px 28px;
   color: var(--jb-text, #e8ecf3);
+}
+.km-boot-loading {
+  min-height: 320px;
 }
 .km-hero {
   display: flex;

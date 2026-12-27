@@ -1,3 +1,6 @@
+<!--
+  监控总览：KPI、趋势图、采集源状态和快捷入口。
+-->
 <template>
   <div class="km-view">
     <RangeToolbar

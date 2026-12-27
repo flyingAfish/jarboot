@@ -16,12 +16,17 @@ export const RANGE_OPTIONS: { value: RangeKey; label: string }[] = [
 ];
 
 interface MonitorUiState {
+  /** 时间范围。 */
   range: RangeKey;
+  /** node。 */
   node: string;
   /** 后端返回的窗口右端（最新数据分钟 +1），作为 6 小时/今日 的计算锚点；0 表示交给后端默认 */
   anchorTo: number;
+  /** nodes。 */
   nodes: Record<string, NodeMeta>;
+  /** bootstrap Loaded。 */
   bootstrapLoaded: boolean;
+  /** bootstrap Error。 */
   bootstrapError: string;
 }
 

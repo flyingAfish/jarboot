@@ -1,3 +1,6 @@
+<!--
+  时间范围与刷新条件工具栏。
+-->
 <template>
   <div class="km-toolbar">
     <el-radio-group :model-value="range" size="small" @update:model-value="onRange">

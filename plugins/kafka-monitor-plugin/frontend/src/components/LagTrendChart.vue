@@ -1,3 +1,6 @@
+<!--
+  消费 Lag 趋势图组件。
+-->
 <template>
   <div ref="wrapRef" class="km-lag-chart">
     <svg v-if="geometry.hasData" :width="width" :height="height">

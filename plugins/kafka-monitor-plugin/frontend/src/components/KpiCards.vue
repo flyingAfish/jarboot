@@ -1,3 +1,6 @@
+<!--
+  首页 KPI 指标卡组件。
+-->
 <template>
   <div class="km-kpis">
     <div v-for="card in cards" :key="card.key" class="km-kpi">

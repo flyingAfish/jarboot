@@ -26,17 +26,20 @@
   - 历史趋势查询仍保留原时间序列能力，不受最新批次过滤影响。
   - 返回 `latestCollectTime`，前端展示为“最新采集批次”。
 - `collect/LagCollector.java`
-  - `ALL_ACTIVE` 覆盖 Kafka 列出的全部消费者组。
-  - 活跃 assignment 为空时，从 committed offsets 推导 Topic/分区，并缓存 offsets，避免选组和采集阶段重复请求。
-  - 新增独立 `warnings` 返回；Empty 组按已提交位点采集的提示不再计入 `errors`。
-  - 返回 `samples`、`rows`、`affectedRows`：`rows` 为本轮提交的采样记录数，`affectedRows` 为 MySQL upsert 实际影响行数。
+  - `ALL_ACTIVE` 覆盖 Kafka 列出的全部消费者组，包含没有活跃成员但仍保留 committed offset 的 Empty 组。
+  - `PRIMARY_PER_TOPIC` 模式下，Empty 组从 committed offsets 推导 Topic/分区；offset 读取结果在选组和采集阶段复用。
+  - 消费者组详情按组 future 隔离读取；单个组协调器超时只写入 `warnings`，不中断其他组和整轮落库。
+  - 返回 `samples`、`rows`、`errors`、`warnings`：`rows` 为本轮写入或更新处理的样本数，`errors` 表示中断性失败，`warnings` 表示单组降级信息。
 - `collect/LagRepository.java`
   - 分钟明细写入由 `INSERT IGNORE` 改为 `INSERT ... ON DUPLICATE KEY UPDATE`。
-  - 同一采集分钟内手动重复采集会更新 log-end、committed offset、Lag 和实际采集时间。
+  - 同一采集槽位手动重复采集会更新 log-end、committed offset、Lag 和实际采集时间。
 - `admin/KafkaAdminService.java`
   - Kafka consumer group listings 按 groupId `distinct()` 去重。
+  - Groups 详情按组隔离；单组详情失败但能读取 offset 时，以 `Empty/Unknown` 降级返回，不导致整个 Groups 列表为空。
 - `config/PluginConfig.java`
-  - 更新 `ALL_ACTIVE` 注释：包含仍保留提交位点的 Empty 组。
+  - 新配置默认采集模式为 `ALL_ACTIVE`，注释明确包含仍保留提交位点的 Empty 组。
+- `views/AdminView.vue`
+  - 趋势请求按参数复用进行中的相同 Promise，并增加请求序号，避免查询按钮、TopN change 和旧响应造成重复渲染或竞态覆盖。
 
 ### 前端
 
@@ -77,8 +80,24 @@
 - Group 选项：`func-accept-group,func-real-a,func-real-b`。
 - 总 Lag：49。
 - 手动采集返回：`clusters=1, groups=3, partitions=4, samples=4, rows=4`。
-- Empty 组提示位于 `warnings`，`errors=[]`。
-- 同分钟重复采集使用 upsert，实测 `affectedRows=8`（4 条已有记录更新）。
+- 单组详情或位点读取降级信息位于 `warnings`，不影响其他组写入；无中断错误时 `errors=[]`。
+- 同一采集槽位重复采集使用 upsert，接口 `rows` 按本轮处理的 4 条样本返回。
+
+### 4.1 30 Topic / 10 Group 多对多矩阵回归（2026-12-26）
+
+测试客户端连接健康 Broker `hadoop03:9092`，使用 `km-lag30b-topic-01`～`km-lag30b-topic-30` 和 10 个可提交位点的 `km-lag30-cg-*` 组；前 5 个 Topic 为 2 分区，其余为 1 分区。订阅关系包含一对一、一个组订阅 2～4 个 Topic，以及 Topic01/02/03 被多个组消费。
+
+最新批次实测：
+
+- 默认列表 47 个分区行（含历史 `test_topic` 4 行）、37 个 Topic×Group pair、31 个 Topic 选项、13 个 Group 选项。
+- `topic=km-lag30b-topic-01`：6 行、3 个 Group。
+- `group=km-lag30-cg-01`：6 行、4 个 Topic。
+- Topic 与 Group 组合：2 个分区行。
+- 不存在的筛选值返回 0 行，全局 Topic/Group/pair 选项仍保留。
+- `limit=1` 返回 1 行且 `truncated=true`，汇总 Lag 不被截断。
+- 分区明细接口返回 P0/P1；趋势接口返回对应分区序列。
+- Groups 接口和页面均返回 13 个组，其中 10 个为 `km-lag30-cg-*`。
+- 同槽位 upsert 验证：在 `collectTime=1798297410000` 的同一采集槽位内将 `km-lag30-cg-01` 的 P0/P1 committed offset 分别从 87/91 推进到 99/103，再次手动采集后接口立即返回新位点，Lag 从 33/29 降为 21/17，速率为 `0.4 条/s`。
 
 `func-ui-*` 是早期仅写入 MySQL 的页面联调数据，未在 Kafka 创建真实 Topic/Group。本次未物理删除这些历史数据；它们不再进入最新采集批次、下拉选项和 Topic×Group 级联关系。
 

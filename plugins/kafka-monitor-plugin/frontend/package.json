@@ -1,0 +1,16 @@
+{
+  "name": "kafka-monitor-plugin-frontend",
+  "version": "3.5.4",
+  "private": true,
+  "type": "module",
+  "description": "Kafka 监控插件前端独立构建工程；构建产物写入插件 resources/page。",
+  "scripts": {
+    "build": "vite build",
+    "build:watch": "vite build --watch"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "6.1.2",
+    "vite": "8.4.6",
+    "vue": "3.5.47"
+  }
+}
