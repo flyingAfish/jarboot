@@ -535,6 +535,7 @@
 				<module>plugins/mcp-plugin</module>
 				<module>demo-server</module>
 				<module>plugins/ai-chat-plugin</module>
+				<module>plugins/kafka-monitor-plugin</module>
 				<module>tools</module>
 			</modules>
 			<properties>
@@ -557,6 +558,7 @@
 				<module>plugins/mcp-plugin</module>
 				<module>demo-server</module>
 				<module>plugins/ai-chat-plugin</module>
+				<module>plugins/kafka-monitor-plugin</module>
 				<module>tools</module>
 				<module>packaging</module>
 			</modules>
