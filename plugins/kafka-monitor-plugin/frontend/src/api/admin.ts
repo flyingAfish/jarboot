@@ -197,8 +197,8 @@ export interface GroupLagRow {
   committed: number;
   /** 日志末端位移。 */
   logEnd: number;
-  /** 消费延迟。 */
-  lag: number;
+  /** 日志位点差（log_end_offset - committed_offset）。 */
+  logOffset: number;
 }
 
 export interface GroupMember {
@@ -221,9 +221,9 @@ export interface GroupDetail {
   coordinator?: number;
   /** members。 */
   members?: GroupMember[];
-  /** subscriptions。 */
+  /** 订阅的 Topic。 */
   subscriptions?: string[];
-  /** 消费延迟。 */
+  /** 分区位点差明细。 */
   lag?: GroupLagRow[];
   /** filtered Lag。 */
   filteredLag?: number;
@@ -236,8 +236,8 @@ export interface ConsumptionPartition {
   current: number | null;
   /** 日志末端位移。 */
   logEnd: number;
-  /** 消费延迟。 */
-  lag: number;
+  /** 日志位点差（log_end_offset - committed_offset）。 */
+  logOffset: number;
   /** rate。 */
   rate?: number;
   /** 状态。 */
@@ -321,7 +321,7 @@ export interface LagTrendSeries {
   /** 分区编号。 */
   partition: number;
   /** 曲线数据点。 */
-  points: { time: number; lag: number }[];
+  points: { time: number; logOffset: number }[];
 }
 
 export interface LagTrend {

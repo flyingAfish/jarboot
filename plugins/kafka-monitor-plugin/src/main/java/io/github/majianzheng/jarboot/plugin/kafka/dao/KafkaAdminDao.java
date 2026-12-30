@@ -290,7 +290,7 @@ public class KafkaAdminDao {
     /** 查找Latest消费者组Lag。 */
     public List<Map<String, Object>> findLatestGroupLag(String clusterId, String groupId, String topic) {
             StringBuilder sql = new StringBuilder("SELECT l.topic, l.partition_no, l.committed_offset, "
-                + "l.log_end_offset, l.lag FROM kafka_partition_lag l "
+                + "l.log_end_offset, l.log_offset FROM kafka_partition_lag l "
                 + "JOIN (SELECT topic, partition_no, MAX(collect_time) mt "
                 + "FROM kafka_partition_lag WHERE cluster_id = ? AND group_id = ? GROUP BY topic, partition_no) x "
                 + "ON l.topic = x.topic AND l.partition_no = x.partition_no AND l.collect_time = x.mt "
@@ -342,8 +342,8 @@ public class KafkaAdminDao {
             return jdbc().queryForMap(
                 "SELECT COUNT(DISTINCT topic) AS topic_count, "
                     + "COUNT(DISTINCT group_id) AS group_count, "
-                    + "COALESCE(SUM(lag), 0) AS total_lag, "
-                    + "COALESCE(MAX(lag), 0) AS max_lag "
+                    + "COALESCE(SUM(log_offset), 0) AS total_lag, "
+                    + "COALESCE(MAX(log_offset), 0) AS max_lag "
                     + "FROM kafka_partition_lag" + where.sql,
                 where.args.toArray());
         }
@@ -354,7 +354,7 @@ public class KafkaAdminDao {
             QueryWhere where = buildLatestWhere(clusterId, collectTime, topic, group);
             List<Map<String, Object>> rows = jdbc().queryForList(
                 "SELECT topic, group_id, partition_no FROM kafka_partition_lag" + where.sql
-                    + " ORDER BY lag DESC, topic, group_id, partition_no LIMIT 1",
+                    + " ORDER BY log_offset DESC, topic, group_id, partition_no LIMIT 1",
                 where.args.toArray());
             return rows.isEmpty() ? null : rows.get(0);
         }
@@ -385,7 +385,7 @@ public class KafkaAdminDao {
     public List<Map<String, Object>> findTrendRows(String clusterId, String groupId, String topic,
                                                        long from, long to, List<Integer> partitions) {
             List<Object> args = new ArrayList<>(Arrays.asList(clusterId, groupId, topic, from, to));
-            StringBuilder sql = new StringBuilder("SELECT partition_no, collect_time, lag FROM kafka_partition_lag "
+            StringBuilder sql = new StringBuilder("SELECT partition_no, collect_time, log_offset FROM kafka_partition_lag "
                 + "WHERE cluster_id = ? AND group_id = ? AND topic = ? AND collect_time >= ? AND collect_time < ?");
             if (partitions != null && !partitions.isEmpty()) {
                 sql.append(" AND partition_no IN (");
@@ -405,7 +405,7 @@ public class KafkaAdminDao {
                     + "FROM kafka_partition_lag WHERE cluster_id = ? AND group_id = ? AND topic = ? "
                     + "GROUP BY partition_no) x "
                     + "ON l.partition_no = x.partition_no AND l.collect_time = x.mt "
-                    + "WHERE l.cluster_id = ? AND l.group_id = ? AND l.topic = ? ORDER BY l.lag DESC LIMIT " + limit,
+                    + "WHERE l.cluster_id = ? AND l.group_id = ? AND l.topic = ? ORDER BY l.log_offset DESC LIMIT " + limit,
                 Integer.class, clusterId, groupId, topic, clusterId, groupId, topic);
         }
 
@@ -414,7 +414,7 @@ public class KafkaAdminDao {
             return jdbc().queryForList(
                 "SELECT group_id FROM kafka_partition_lag WHERE cluster_id = ? AND topic = ? AND collect_time = "
                     + "(SELECT MAX(collect_time) FROM kafka_partition_lag WHERE cluster_id = ? AND topic = ?) "
-                    + "GROUP BY group_id ORDER BY SUM(lag) DESC, group_id LIMIT 1",
+                    + "GROUP BY group_id ORDER BY SUM(log_offset) DESC, group_id LIMIT 1",
                 String.class, clusterId, topic, clusterId, topic);
         }
 

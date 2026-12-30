@@ -26,7 +26,7 @@
           r="2.2"
           :fill="line.color"
         >
-          <title>P{{ line.partition }} · {{ fmtDateTime(p.time) }} · Lag {{ fmtInt(p.lag) }}</title>
+          <title>P{{ line.partition }} · {{ fmtDateTime(p.time) }} · Lag {{ fmtInt(p.logOffset) }}</title>
         </circle>
       </g>
     </svg>
@@ -58,7 +58,7 @@ const wrapRef = ref<HTMLDivElement | null>(null);
 const width = ref(760);
 const height = props.height;
 
-interface DrawPoint { time: number; lag: number; x: number; y: number }
+interface DrawPoint { time: number; logOffset: number; x: number; y: number }
 interface DrawLine { partition: number; color: string; points: DrawPoint[]; path: string }
 interface YTick { value: number; y: number }
 
@@ -69,13 +69,13 @@ const geometry = computed(() => {
   }
   const minTime = Math.min(...all.map(p => p.time));
   const maxTime = Math.max(...all.map(p => p.time));
-  const maxLag = Math.max(1, ...all.map(p => Number(p.lag) || 0));
+  const maxLag = Math.max(1, ...all.map(p => Number(p.logOffset) || 0));
   const timeSpan = Math.max(60_000, maxTime - minTime);
   const usableW = Math.max(10, width.value - pad.l - pad.r);
   const usableH = height - pad.t - pad.b;
 
   const x = (time: number) => pad.l + ((time - minTime) / timeSpan) * usableW;
-  const y = (lag: number) => pad.t + usableH - (Math.max(0, lag) / maxLag) * usableH;
+  const y = (value: number) => pad.t + usableH - (Math.max(0, value) / maxLag) * usableH;
   const yTicks: YTick[] = [0, maxLag * 0.25, maxLag * 0.5, maxLag * 0.75, maxLag]
     .map(value => ({ value, y: y(value) }));
   const labelCount = Math.min(6, 6);
@@ -84,7 +84,7 @@ const geometry = computed(() => {
     return { x: x(time), text: fmtMinute(time).slice(6) };
   });
   const lines: DrawLine[] = props.series.map((s, idx) => {
-    const points = s.points.map(p => ({ time: p.time, lag: Number(p.lag) || 0, x: x(p.time), y: y(p.lag) }));
+    const points = s.points.map(p => ({ time: p.time, logOffset: Number(p.logOffset) || 0, x: x(p.time), y: y(p.logOffset) }));
     const path = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
     return { partition: s.partition, color: palette[idx % palette.length], points, path };
   });

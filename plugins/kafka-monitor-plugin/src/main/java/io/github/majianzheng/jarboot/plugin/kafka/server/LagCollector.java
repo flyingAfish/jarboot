@@ -39,7 +39,8 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 分区 Lag 采集：读消费者组已提交位点与分区 Log End Offset，算出每分区 lag 后批量入库。
+ * 分区消费位点采集：读消费者组已提交位点与分区 Log End Offset，把每分区的位点差写入
+ * {@code log_offset} 列后批量入库。
  *
  * <p>只采 {@code source_type=LIVE} 的集群；演示集群的 Lag 由种子数据提供。采集过程对
  * “部分 Broker 不可达”的集群做了隔离：组接口超时只降级该集群，Log End Offset 按分区
@@ -352,10 +353,11 @@ public class LagCollector {
                 row.put("logEnd", logEnd);
                 if (committed < 0) {
                     row.put("committed", null);
-                    row.put("lag", logEnd);
+                    // 无已提交位点：整段日志都未消费，位点差按当前日志末端位点记满
+                    row.put("logOffset", logEnd);
                 } else {
                     row.put("committed", committed);
-                    row.put("lag", Math.max(0L, logEnd - committed));
+                    row.put("logOffset", Math.max(0L, logEnd - committed));
                 }
                 row.put("collectedAt", collectedAt);
                 rows.add(row);

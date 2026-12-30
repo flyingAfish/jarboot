@@ -33,7 +33,7 @@
         }
         appLoaded = true;
         var script = document.createElement('script');
-        script.src = 'assets/app.js?v=20261210c';
+        script.src = 'assets/app.js?v=20261230e';
         script.async = false;
         document.body.appendChild(script);
     }

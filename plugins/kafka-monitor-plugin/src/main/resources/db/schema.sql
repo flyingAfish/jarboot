@@ -207,7 +207,7 @@ CREATE TABLE IF NOT EXISTS kafka_partition_lag (
     collect_time     BIGINT       NOT NULL,
     log_end_offset   BIGINT       NOT NULL,
     committed_offset BIGINT,
-    lag              BIGINT       NOT NULL,
+    log_offset       BIGINT       NOT NULL,
     collected_at     BIGINT       NOT NULL,
     PRIMARY KEY (cluster_id, group_id, topic, partition_no, collect_time),
     KEY idx_kpl_topic_time (cluster_id, topic, collect_time),
@@ -261,5 +261,5 @@ CREATE TABLE IF NOT EXISTS kafka_plugin_config (
     PRIMARY KEY (config_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin ROW_FORMAT=DYNAMIC;
 
-INSERT INTO kafka_schema_version (version) VALUES (4)
+INSERT INTO kafka_schema_version (version) VALUES (5)
 ON DUPLICATE KEY UPDATE version = VALUES(version);

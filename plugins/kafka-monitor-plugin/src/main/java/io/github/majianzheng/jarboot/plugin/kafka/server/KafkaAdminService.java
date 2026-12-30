@@ -246,8 +246,8 @@ public class KafkaAdminService {
                 item.put("partition", num(row.get("partition_no")));
                 item.put("committed", row.get("committed_offset"));
                 item.put("logEnd", num(row.get("log_end_offset")));
-                item.put("lag", num(row.get("lag")));
-                filteredLag += num(row.get("lag"));
+                item.put("logOffset", num(row.get("log_offset")));
+                filteredLag += num(row.get("log_offset"));
                 lags.add(item);
             }
     
@@ -313,7 +313,7 @@ public class KafkaAdminService {
                 String groupId = str(row.get("group_id"));
                 int partition = (int) num(row.get("partition_no"));
                 long collectTime = num(row.get("collect_time"));
-                long lag = num(row.get("lag"));
+                long logOffset = num(row.get("log_offset"));
                 Object committed = row.get("committed_offset");
                 Double rate = consumptionRate(clusterId, groupId, topicName, partition,
                    /** num。 */
@@ -325,9 +325,9 @@ public class KafkaAdminService {
                 item.put("partition", partition);
                 item.put("current", committed);
                 item.put("logEnd", num(row.get("log_end_offset")));
-                item.put("lag", lag);
+                item.put("logOffset", logOffset);
                 item.put("rate", rate);
-                item.put("status", lag > 5000 ? "落后" : "正常");
+                item.put("status", logOffset > 5000 ? "落后" : "正常");
                 item.put("noCommit", committed == null);
                 item.put("collectTime", collectTime);
                 items.add(item);
@@ -368,11 +368,11 @@ public class KafkaAdminService {
             int maxPartition = -1;
             long collectTime = 0;
             for (Map<String, Object> row : rows) {
-                long lag = num(row.get("lag"));
+                long logOffset = num(row.get("log_offset"));
                 collectTime = Math.max(collectTime, num(row.get("collect_time")));
-                totalLag += lag;
-                if (lag > maxLag) {
-                    maxLag = lag;
+                totalLag += logOffset;
+                if (logOffset > maxLag) {
+                    maxLag = logOffset;
                     maxPartition = (int) num(row.get("partition_no"));
                 }
                 Double rate = consumptionRate(clusterId, groupId, topic,
@@ -382,9 +382,9 @@ public class KafkaAdminService {
                 item.put("partition", num(row.get("partition_no")));
                 item.put("current", row.get("committed_offset"));
                 item.put("logEnd", num(row.get("log_end_offset")));
-                item.put("lag", lag);
+                item.put("logOffset", logOffset);
                 item.put("rate", rate);
-                item.put("status", lag > 5000 ? "落后" : "正常");
+                item.put("status", logOffset > 5000 ? "落后" : "正常");
                 item.put("noCommit", row.get("committed_offset") == null);
                 partitions.add(item);
             }
@@ -442,7 +442,7 @@ public class KafkaAdminService {
                 for (int i = 0; i < points.size(); i += step) {
                     Map<String, Object> point = new LinkedHashMap<>();
                     point.put("time", num(points.get(i).get("collect_time")));
-                    point.put("lag", num(points.get(i).get("lag")));
+                    point.put("logOffset", num(points.get(i).get("log_offset")));
                     sampled.add(point);
                 }
                 Map<String, Object> line = new LinkedHashMap<>();
@@ -1022,7 +1022,7 @@ public class KafkaAdminService {
             }).collect(Collectors.toList());
             List<String> subscriptions = stringList(detail.get("subscriptions")).stream()
                 .filter(topic::equals).collect(Collectors.toList());
-            long filteredLag = lag.stream().mapToLong(item -> num(item.get("lag"))).sum();
+            long filteredLag = lag.stream().mapToLong(item -> num(item.get("logOffset"))).sum();
             filtered.put("lag", lag);
             filtered.put("members", members);
             filtered.put("subscriptions", subscriptions);
@@ -1504,7 +1504,7 @@ public class KafkaAdminService {
                     item.put("partition", tp.partition());
                     item.put("committed", committed);
                     item.put("logEnd", end == null ? 0 : end);
-                    item.put("lag", partitionLag);
+                    item.put("logOffset", partitionLag);
                     lag.add(item);
                 }
     

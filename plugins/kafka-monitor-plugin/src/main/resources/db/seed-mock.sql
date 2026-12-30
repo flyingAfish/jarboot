@@ -5497,7 +5497,7 @@ REPLACE INTO kafka_group_assignment (cluster_key, group_id, member_id, topic_nam
 ('test','audit-writer-03','audit-writer-03-0','recommend-feed-003',0),
 ('test','audit-writer-03','audit-writer-03-1','recommend-feed-003',1),
 ('test','audit-writer-03','audit-writer-03-2','recommend-feed-003',2);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',0,1796625240000,1281776,1281750,26,1796625240000),
 ('prod-east','order-service','order-events',0,1796614440000,1281776,1281759,17,1796614440000),
 ('prod-east','order-service','order-events',0,1796614500000,1281776,1281759,17,1796614500000),
@@ -6298,7 +6298,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','order-service','order-events',4,1796618760000,1282468,1282447,21,1796618760000),
 ('prod-east','order-service','order-events',4,1796618820000,1282468,1282448,20,1796618820000),
 ('prod-east','order-service','order-events',4,1796618880000,1282468,1282448,20,1796618880000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',4,1796618940000,1282468,1282448,20,1796618940000),
 ('prod-east','order-service','order-events',4,1796619000000,1282468,1282448,20,1796619000000),
 ('prod-east','order-service','order-events',4,1796619060000,1282468,1282448,20,1796619060000),
@@ -7099,7 +7099,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','order-service','order-events',8,1796623320000,1283160,1283136,24,1796623320000),
 ('prod-east','order-service','order-events',8,1796623380000,1283160,1283135,25,1796623380000),
 ('prod-east','order-service','order-events',8,1796623440000,1283160,1283135,25,1796623440000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',8,1796623500000,1283160,1283135,25,1796623500000),
 ('prod-east','order-service','order-events',8,1796623560000,1283160,1283135,25,1796623560000),
 ('prod-east','order-service','order-events',8,1796623620000,1283160,1283135,25,1796623620000),
@@ -7900,7 +7900,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','order-service','order-events',13,1796617020000,1284025,1284006,19,1796617020000),
 ('prod-east','order-service','order-events',13,1796617080000,1284025,1284006,19,1796617080000),
 ('prod-east','order-service','order-events',13,1796617140000,1284025,1284006,19,1796617140000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',13,1796617200000,1284025,1284006,19,1796617200000),
 ('prod-east','order-service','order-events',13,1796617260000,1284025,1284005,20,1796617260000),
 ('prod-east','order-service','order-events',13,1796617320000,1284025,1284005,20,1796617320000),
@@ -8701,7 +8701,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','order-service','order-events',17,1796621580000,1284717,1284694,23,1796621580000),
 ('prod-east','order-service','order-events',17,1796621640000,1284717,1284694,23,1796621640000),
 ('prod-east','order-service','order-events',17,1796621700000,1284717,1284694,23,1796621700000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',17,1796621760000,1284717,1284694,23,1796621760000),
 ('prod-east','order-service','order-events',17,1796621820000,1284717,1284694,23,1796621820000),
 ('prod-east','order-service','order-events',17,1796621880000,1284717,1284695,22,1796621880000),
@@ -9502,7 +9502,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','order-service','order-events',22,1796615280000,1285582,1285564,18,1796615280000),
 ('prod-east','order-service','order-events',22,1796615340000,1285582,1285564,18,1796615340000),
 ('prod-east','order-service','order-events',22,1796615400000,1285582,1285565,17,1796615400000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',22,1796615460000,1285582,1285565,17,1796615460000),
 ('prod-east','order-service','order-events',22,1796615520000,1285582,1285565,17,1796615520000),
 ('prod-east','order-service','order-events',22,1796615580000,1285582,1285565,17,1796615580000),
@@ -10303,7 +10303,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','order-service','order-events',26,1796619840000,1286274,1286253,21,1796619840000),
 ('prod-east','order-service','order-events',26,1796619900000,1286274,1286253,21,1796619900000),
 ('prod-east','order-service','order-events',26,1796619960000,1286274,1286252,22,1796619960000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',26,1796620020000,1286274,1286252,22,1796620020000),
 ('prod-east','order-service','order-events',26,1796620080000,1286274,1286252,22,1796620080000),
 ('prod-east','order-service','order-events',26,1796620140000,1286274,1286252,22,1796620140000),
@@ -11104,7 +11104,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','order-service','order-events',30,1796624400000,1286966,1286940,26,1796624400000),
 ('prod-east','order-service','order-events',30,1796624460000,1286966,1286941,25,1796624460000),
 ('prod-east','order-service','order-events',30,1796624520000,1286966,1286941,25,1796624520000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',30,1796624580000,1286966,1286941,25,1796624580000),
 ('prod-east','order-service','order-events',30,1796624640000,1286966,1286941,25,1796624640000),
 ('prod-east','order-service','order-events',30,1796624700000,1286966,1286941,25,1796624700000),
@@ -11905,7 +11905,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','order-service','order-events',35,1796618100000,1287831,1287811,20,1796618100000),
 ('prod-east','order-service','order-events',35,1796618160000,1287831,1287811,20,1796618160000),
 ('prod-east','order-service','order-events',35,1796618220000,1287831,1287811,20,1796618220000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',35,1796618280000,1287831,1287811,20,1796618280000),
 ('prod-east','order-service','order-events',35,1796618340000,1287831,1287811,20,1796618340000),
 ('prod-east','order-service','order-events',35,1796618400000,1287831,1287811,20,1796618400000),
@@ -12706,7 +12706,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','order-service','order-events',39,1796622660000,1288523,1288500,23,1796622660000),
 ('prod-east','order-service','order-events',39,1796622720000,1288523,1288499,24,1796622720000),
 ('prod-east','order-service','order-events',39,1796622780000,1288523,1288499,24,1796622780000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',39,1796622840000,1288523,1288499,24,1796622840000),
 ('prod-east','order-service','order-events',39,1796622900000,1288523,1288499,24,1796622900000),
 ('prod-east','order-service','order-events',39,1796622960000,1288523,1288498,25,1796622960000),
@@ -13507,7 +13507,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','order-service','order-events',44,1796616360000,1289388,1289371,17,1796616360000),
 ('prod-east','order-service','order-events',44,1796616420000,1289388,1289371,17,1796616420000),
 ('prod-east','order-service','order-events',44,1796616480000,1289388,1289370,18,1796616480000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','order-service','order-events',44,1796616540000,1289388,1289370,18,1796616540000),
 ('prod-east','order-service','order-events',44,1796616600000,1289388,1289370,18,1796616600000),
 ('prod-east','order-service','order-events',44,1796616660000,1289388,1289370,18,1796616660000),
@@ -14308,7 +14308,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','user-etl','order-events',17,1796625240000,1284717,1284582,135,1796625240000),
 ('prod-east','user-etl','order-events',18,1796625240000,1284890,1284755,135,1796625240000),
 ('prod-east','user-etl','order-events',19,1796625240000,1285063,1284928,135,1796625240000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','user-etl','order-events',20,1796625240000,1285236,1285101,135,1796625240000),
 ('prod-east','user-etl','order-events',21,1796625240000,1285409,1285274,135,1796625240000),
 ('prod-east','user-etl','order-events',22,1796625240000,1285582,1285447,135,1796625240000),
@@ -15109,7 +15109,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','risk-engine','risk-alert',0,1796617680000,1280222,1278364,1858,1796617680000),
 ('prod-east','risk-engine','risk-alert',0,1796617740000,1280222,1278355,1867,1796617740000),
 ('prod-east','risk-engine','risk-alert',0,1796617800000,1280222,1278346,1876,1796617800000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','risk-engine','risk-alert',0,1796617860000,1280222,1278335,1887,1796617860000),
 ('prod-east','risk-engine','risk-alert',0,1796617920000,1280222,1278324,1898,1796617920000),
 ('prod-east','risk-engine','risk-alert',0,1796617980000,1280222,1278311,1911,1796617980000),
@@ -15910,7 +15910,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','risk-engine','risk-alert',1,1796613180000,1280395,1279293,1102,1796613180000),
 ('prod-east','risk-engine','risk-alert',1,1796613240000,1280395,1279287,1108,1796613240000),
 ('prod-east','risk-engine','risk-alert',1,1796613300000,1280395,1279281,1114,1796613300000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','risk-engine','risk-alert',1,1796613360000,1280395,1279273,1122,1796613360000),
 ('prod-east','risk-engine','risk-alert',1,1796613420000,1280395,1279266,1129,1796613420000),
 ('prod-east','risk-engine','risk-alert',1,1796613480000,1280395,1279257,1138,1796613480000),
@@ -16711,7 +16711,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','risk-engine','risk-alert',2,1796608680000,1280568,1278696,1872,1796608680000),
 ('prod-east','risk-engine','risk-alert',2,1796608740000,1280568,1278684,1884,1796608740000),
 ('prod-east','risk-engine','risk-alert',2,1796608800000,1280568,1278671,1897,1796608800000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','risk-engine','risk-alert',2,1796608860000,1280568,1278658,1910,1796608860000),
 ('prod-east','risk-engine','risk-alert',2,1796608920000,1280568,1278643,1925,1796608920000),
 ('prod-east','risk-engine','risk-alert',2,1796608980000,1280568,1278628,1940,1796608980000),
@@ -17512,7 +17512,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','risk-engine','risk-alert',3,1796604180000,1280741,1278148,2593,1796604180000),
 ('prod-east','risk-engine','risk-alert',3,1796604240000,1280741,1278129,2612,1796604240000),
 ('prod-east','risk-engine','risk-alert',3,1796604300000,1280741,1278110,2631,1796604300000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','risk-engine','risk-alert',3,1796604360000,1280741,1278089,2652,1796604360000),
 ('prod-east','risk-engine','risk-alert',3,1796604420000,1280741,1278066,2675,1796604420000),
 ('prod-east','risk-engine','risk-alert',3,1796604480000,1280741,1278043,2698,1796604480000),
@@ -18313,7 +18313,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','risk-engine','risk-alert',4,1796599680000,1280914,1277647,3267,1796599680000),
 ('prod-east','risk-engine','risk-alert',4,1796599740000,1280914,1277621,3293,1796599740000),
 ('prod-east','risk-engine','risk-alert',4,1796599800000,1280914,1277594,3320,1796599800000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','risk-engine','risk-alert',4,1796599860000,1280914,1277565,3349,1796599860000),
 ('prod-east','risk-engine','risk-alert',4,1796599920000,1280914,1277535,3379,1796599920000),
 ('prod-east','risk-engine','risk-alert',4,1796599980000,1280914,1277504,3410,1796599980000),
@@ -19114,7 +19114,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-east','risk-engine','risk-alert',5,1796595180000,1281087,1275847,5240,1796595180000),
 ('prod-east','risk-engine','risk-alert',5,1796595240000,1281087,1275801,5286,1796595240000),
 ('prod-east','risk-engine','risk-alert',5,1796595300000,1281087,1275752,5335,1796595300000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-east','risk-engine','risk-alert',5,1796595360000,1281087,1275702,5385,1796595360000),
 ('prod-east','risk-engine','risk-alert',5,1796595420000,1281087,1275650,5437,1796595420000),
 ('prod-east','risk-engine','risk-alert',5,1796595480000,1281087,1275598,5489,1796595480000),
@@ -19915,7 +19915,7 @@ INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_n
 ('prod-west','order-service','order-events',23,1796625240000,1285311,1285293,18,1796625240000),
 ('prod-west','order-service','order-events',24,1796625240000,1285484,1285466,18,1796625240000),
 ('prod-west','order-service','order-events',25,1796625240000,1285657,1285639,18,1796625240000);
-INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, lag, collected_at) VALUES
+INSERT IGNORE INTO kafka_partition_lag (cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, committed_offset, log_offset, collected_at) VALUES
 ('prod-west','order-service','order-events',26,1796625240000,1285830,1285812,18,1796625240000),
 ('prod-west','order-service','order-events',27,1796625240000,1286003,1285985,18,1796625240000),
 ('prod-west','order-service','order-events',28,1796625240000,1286176,1286159,17,1796625240000),

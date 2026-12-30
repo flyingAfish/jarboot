@@ -34,7 +34,7 @@ public class LagRepository {
         this.dataSource = dataSource;
     }
 
-    /** 批量写入；同一采集槽位重复执行时更新为最新 offset/lag，保证手动重采可刷新当前批次。 */
+    /** 批量写入；同一采集槽位重复执行时更新为最新 offset/log_offset，保证手动重采可刷新当前批次。 */
     public int insert(List<Map<String, Object>> rows) {
         if (rows == null || rows.isEmpty()) {
             return 0;
@@ -45,7 +45,7 @@ public class LagRepository {
             List<Map<String, Object>> chunk = rows.subList(from, to);
             StringBuilder sql = new StringBuilder("INSERT INTO kafka_partition_lag "
                 + "(cluster_id, group_id, topic, partition_no, collect_time, log_end_offset, "
-                + "committed_offset, lag, collected_at) VALUES ");
+                + "committed_offset, log_offset, collected_at) VALUES ");
             List<Object> args = new ArrayList<>(chunk.size() * 9);
             for (int i = 0; i < chunk.size(); i++) {
                 if (i > 0) {
@@ -60,13 +60,13 @@ public class LagRepository {
                 args.add(row.get("collectTime"));
                 args.add(row.get("logEnd"));
                 args.add(row.get("committed"));
-                args.add(row.get("lag"));
+                args.add(row.get("logOffset"));
                 args.add(row.get("collectedAt"));
             }
             sql.append(" ON DUPLICATE KEY UPDATE ")
                 .append("log_end_offset = VALUES(log_end_offset), ")
                 .append("committed_offset = VALUES(committed_offset), ")
-                .append("lag = VALUES(lag), ")
+                .append("log_offset = VALUES(log_offset), ")
                 .append("collected_at = VALUES(collected_at)");
             jdbc().update(sql.toString(), args.toArray());
             // MySQL 对更新行返回 2、未变化行返回 0；接口口径使用本次处理的分区样本数更稳定。
@@ -112,7 +112,7 @@ public class LagRepository {
             "INSERT INTO kafka_partition_lag_hour "
                 + "(cluster_id, group_id, topic, partition_no, hour_time, avg_lag, max_lag, sample_count) "
                 + "SELECT cluster_id, group_id, topic, partition_no, ?, "
-                + "ROUND(AVG(lag)), MAX(lag), COUNT(*) FROM kafka_partition_lag "
+                + "ROUND(AVG(log_offset)), MAX(log_offset), COUNT(*) FROM kafka_partition_lag "
                 + "WHERE collect_time >= ? AND collect_time < ? "
                 + "GROUP BY cluster_id, group_id, topic, partition_no "
                 + "ON DUPLICATE KEY UPDATE avg_lag = VALUES(avg_lag), max_lag = VALUES(max_lag), "

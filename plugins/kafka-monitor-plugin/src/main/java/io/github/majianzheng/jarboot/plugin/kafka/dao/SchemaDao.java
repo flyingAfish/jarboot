@@ -45,6 +45,18 @@ public class SchemaDao {
         jdbc.execute("ALTER TABLE " + tableName + " MODIFY COLUMN " + columnName + " " + definition);
     }
 
+    /**
+     * 重命名列，保留历史数据。
+     *
+     * <p>标识符统一用反引号包裹：旧列名 {@code lag} 在 MySQL 8 中是保留字（窗口函数 LAG），
+     * 不加反引号会直接抛语法错误 1064。</p>
+     */
+    public void renameColumn(JdbcTemplate jdbc, String tableName, String oldColumn, String newColumn,
+                             String definition) {
+        jdbc.execute("ALTER TABLE `" + tableName + "` CHANGE COLUMN `" + oldColumn + "` `" + newColumn + "` "
+            + definition);
+    }
+
     /** dropAll表列表。 */
     public void dropAllTables(JdbcTemplate jdbc) {
         jdbc.execute("DROP TABLE IF EXISTS kafka_group_assignment, kafka_group_member, kafka_group_subscription, "

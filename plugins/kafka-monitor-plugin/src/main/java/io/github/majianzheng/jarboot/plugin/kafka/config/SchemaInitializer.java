@@ -33,6 +33,7 @@ public class SchemaInitializer {
         migrateClusterColumns(jdbc);
         migrateCursorColumns(jdbc);
         migratePluginMetaColumns(jdbc);
+        migratePartitionLagColumns(jdbc);
         if (!seed) {
             return;
         }
@@ -89,6 +90,30 @@ public class SchemaInitializer {
             schemaDao.modifyColumn(jdbc, "kafka_plugin_meta", "meta_value", "TEXT NOT NULL");
             log.info("[kafka-monitor-plugin] 表 kafka_plugin_meta.meta_value 已扩容为 TEXT");
         }
+    }
+
+    /**
+     * 明细表 {@code kafka_partition_lag} 的旧列 {@code lag} 改名为 {@code log_offset}。
+     *
+     * <p>存在的旧库需要保留历史明细，因此用 {@code CHANGE COLUMN} 原地改名，不重建表；
+     * 新库已由 schema.sql 直接建出 {@code log_offset}，这里只做缺失补齐。</p>
+     *
+     * <p>包级可见，便于单测直接验证迁移分支。</p>
+     */
+    void migratePartitionLagColumns(JdbcTemplate jdbc) {
+        String table = "kafka_partition_lag";
+        java.util.Set<String> columns = new java.util.HashSet<>(schemaDao.findTableColumns(jdbc, table));
+        if (columns.isEmpty()) {
+            return;
+        }
+        boolean hasOld = columns.stream().anyMatch(item -> "lag".equalsIgnoreCase(item));
+        boolean hasNew = columns.stream().anyMatch(item -> "log_offset".equalsIgnoreCase(item));
+        if (hasOld && !hasNew) {
+            schemaDao.renameColumn(jdbc, table, "lag", "log_offset", "BIGINT NOT NULL");
+            log.info("[kafka-monitor-plugin] 表 {} 的列 lag 已改名为 log_offset", table);
+            return;
+        }
+        addColumn(jdbc, table, columns, "log_offset", "BIGINT NOT NULL DEFAULT 0");
     }
 
     /** addColumn 方法。 */

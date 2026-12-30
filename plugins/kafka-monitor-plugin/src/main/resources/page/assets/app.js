@@ -16,6 +16,11 @@
     }
     var DATA_SOURCE = DATA.source === 'mysql' ? 'MySQL · kafka_topic_minute' : '未连接';
     var API_MODE = DATA.source === 'mysql';
+    /* 采集目录为空时后端 nodes 是空对象，这里补上兜底节点，避免页面读取 NODES.all.label 时抛错导致后续渲染中断 */
+    DATA.nodes = DATA.nodes || {};
+    if (!DATA.nodes.all) {
+        DATA.nodes.all = { label: '全部节点', long: '全部节点', produce: 0, consume: 0 };
+    }
     var API_CACHE = Object.create(null);
     var API_PENDING = Object.create(null);
     var API_ERROR = Object.create(null);
@@ -118,7 +123,10 @@
     function reloadBootstrap(callback) {
         apiGet('/bootstrap', function (data) {
             DATA.clusters = data.clusters;
-            DATA.nodes = data.nodes;
+            DATA.nodes = data.nodes || {};
+            if (!DATA.nodes.all) {
+                DATA.nodes.all = { label: '全部节点', long: '全部节点', produce: 0, consume: 0 };
+            }
             DATA.nodeSplit = data.nodeSplit;
             CLUSTERS = DATA.clusters;
             /* bootstrap 会随采集目录新增节点，必须同步刷新引用与节点下拉 */
@@ -1942,9 +1950,10 @@
                     renderAdminConsumption();
                 }
             });
-        var rawStats = apiConsumption ? apiConsumption.partitions.partitions : (cluster.live ? [] : buildPartitionStats(topic));
+        /* 接口模式下不展示内置演示数据：接口未返回前先留空，等回调重绘真实值，避免页面出现编造数值 */
+        var rawStats = apiConsumption ? apiConsumption.partitions.partitions : ((cluster.live || API_MODE) ? [] : buildPartitionStats(topic));
         var stats = rawStats.map(function (item) {
-            var lag = apiConsumption ? Math.max(0, Math.round(item.lag)) : Math.max(0, Math.round(item.lag * groupScale));
+            var lag = apiConsumption ? Math.max(0, Math.round(item.logOffset !== undefined ? item.logOffset : item.lag)) : Math.max(0, Math.round(item.lag * groupScale));
             return {
                 partition: item.partition,
                 current: item.current !== undefined ? item.current : Math.max(0, item.end - lag),
@@ -2029,7 +2038,7 @@
             chartLabels = times.map(function (time) { return clockFromEpoch(time); });
             series = apiConsumption.trend.series.map(function (line) {
                 var byTime = {};
-                (line.points || []).forEach(function (point) { byTime[point.time] = point.lag; });
+                (line.points || []).forEach(function (point) { byTime[point.time] = point.logOffset !== undefined ? point.logOffset : point.lag; });
                 return {
                     partition: line.partition,
                     values: times.map(function (time) {
@@ -3157,6 +3166,10 @@
         button.addEventListener('click', function () {
             adminTab = button.getAttribute('data-admin-tab');
             syncAdminTabs();
+            /* 切换到消费面板时按当前集群与分组重绘一次，避免停留在进入 Admin 那一刻的空/演示状态 */
+            if (adminTab === 'consumption') {
+                renderAdminConsumption();
+            }
         });
     });
 

@@ -364,8 +364,8 @@
             <el-table-column prop="logEnd" label="Log End" min-width="120">
               <template #default="{ row }">{{ fmtInt(row.logEnd) }}</template>
             </el-table-column>
-            <el-table-column prop="lag" label="Lag" width="100">
-              <template #default="{ row }"><b :class="{ 'km-danger': Number(row.lag) > 5000 }">{{ fmtInt(row.lag) }}</b></template>
+            <el-table-column prop="logOffset" label="Lag" width="100">
+              <template #default="{ row }"><b :class="{ 'km-danger': Number(row.logOffset) > 5000 }">{{ fmtInt(row.logOffset) }}</b></template>
             </el-table-column>
             <el-table-column label="消费速率" width="120">
               <template #default="{ row }">{{ fmtRate(row.rate) }} 条/s</template>
@@ -518,9 +518,9 @@
           <el-table-column prop="partition" label="P" width="60" />
           <el-table-column prop="committed" label="Committed" width="120" />
           <el-table-column prop="logEnd" label="Log End" width="120" />
-          <el-table-column prop="lag" label="Lag" width="100">
+          <el-table-column prop="logOffset" label="Lag" width="100">
             <template #default="{ row }">
-              <b :class="{ 'km-danger': Number(row.lag) > 5000 }">{{ fmtInt(row.lag) }}</b>
+              <b :class="{ 'km-danger': Number(row.logOffset) > 5000 }">{{ fmtInt(row.logOffset) }}</b>
             </template>
           </el-table-column>
           <template #empty>
